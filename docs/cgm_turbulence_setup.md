@@ -357,8 +357,9 @@ thermal energy change using
 
 and then enforces the temperature floor through `temp_floor_cgs`.
 
-The HST diagnostics report both requested source terms and applied source
-terms. Differences between requested and applied rates indicate clipping.
+The history reports instantaneous requested cooling, heating, and disk-balance
+powers, plus the measured driving power. Source limiting and temperature-floor
+corrections are not included in these thermal powers.
 
 ## Diagnostics
 
@@ -371,34 +372,50 @@ user_hist_only = true
 dt = 5.0
 ```
 
-Important columns include:
+The compact `.user.hst` contains these 17 columns, in order:
 
-| Column | Meaning |
+| Columns | Meaning |
 | --- | --- |
-| `mean_T`, `mean_T_mid`, `mean_T_atm` | Volume-weighted temperature diagnostics. |
-| `mean_mach`, `max_mach`, `max_abs_v` | Turbulence strength diagnostics. |
-| `cool_src`, `heat_src` | Requested cooling and thermostat powers. |
+| `time`, `dt` | Simulation time and integration timestep, not output cadence. |
+| `mass` | Total gas mass. |
+| `mean_rho`, `mean_pgas` | Volume-averaged density and gas pressure. |
+| `mean_T`, `mean_T_mid`, `mean_T_atm` | Volume averages of $p/\rho$, in code units (not kelvin). |
+| `fcold_mid` | Midplane mass fraction with $p/\rho\le1.01\,\theta_{\rm floor}$. |
+| `mean_mach` | Volume average of $|\mathbf v|/c_s$, using the full velocity. |
+| `eth`, `ekin`, `emag` | Whole-box internal, kinetic, and magnetic energies (volume integrals). |
+| `cool_src`, `heat_src` | Requested cooling and thermostat powers at the output state. |
+| `disk_bal` | Requested disk thermal sink power, equal to minus `turb_src`. |
 | `turb_src` | Measured Fourier-driver power, `pturb->last_power`. |
-| `bal_src` | Total atmosphere cooling target used by the plane thermostat. |
-| `disk_turb` | Power assigned to the disk balance; currently equal to `turb_src`. |
-| `disk_bal` | Requested disk sink power, expected to be `-disk_turb`. |
-| `cool_disk`, `heat_disk` | Historical disk thermal columns; zero in the cleaned baseline. |
-| `app_cool`, `app_heat`, `app_disk`, `app_net` | Applied source powers after source clipping. |
-| `mass_disk`, `eth_disk`, `ekin_disk`, `etot_disk` | Disk-window integral quantities. |
-| `mdot_adv`, `edot_adv`, `eint_adv` | Flux-like diagnostics through the smooth disk-window boundary. |
-| `grav_work` | Disk-window gravitational work diagnostic. |
-| `turb_wdsk` | Direct diagnostic of turbulence work inside the disk window. |
+
+All values use the input's code units. The midplane is $|z|\le10$ code length
+units (10 kpc in the canonical inputs); the atmosphere is $|z|\ge h$, so these
+regions overlap when $h=5$. The cold threshold uses the configured temperature
+floor converted to $p/\rho$. An empty region reports zero for its mean/fraction.
+
+The integrated energies are $E_{\rm th}=\int p/(\gamma-1)\,dV$,
+$E_{\rm kin}=\frac12\int\rho|\mathbf v|^2\,dV$, and
+$E_{\rm mag}=\frac12\int|\mathbf B|^2\,dV$, using cell-centered fields;
+`emag` is zero for hydro. Their sum excludes gravitational potential energy.
+`mean_mach` is neither a turbulent Mach number nor an RMS Mach number.
+
+This replaces the former 48-column history. Crash-debug extrema, source-fraction
+checks, constant region volumes, duplicate/zero powers, and detailed disk-window
+budgets are omitted. Column positions have changed: read the header by name.
+When restarting an older run with this version, use a fresh basename/output
+location so the new schema does not get appended to the old history file.
+Planar- and volume-subtracted fluctuation diagnostics are not part of this cleanup.
 
 For a clean run without severe source clipping, the key budget checks are:
 
 ```text
 heat_src ~= cool_src
-disk_bal ~= -disk_turb
+disk_bal ~= -turb_src
 heat_src + turb_src + disk_bal - cool_src ~= 0
 ```
 
-The last relation is the first-moment energy accounting we want for the
-baseline model.
+These are source-balance checks, not a complete conservation budget: they omit
+gravity, boundary transport, source limiting, and temperature-floor corrections.
+The validation examples below are historical and may quote removed columns.
 
 ## Validated Behavior
 

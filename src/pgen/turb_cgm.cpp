@@ -496,15 +496,13 @@ void TcgSourceTerms(Mesh *pm, const Real bdt) {
 }
 
 void TcgHistory(HistoryData *pdata, Mesh *pm) {
-  pdata->nhist = 47;
+  // Raw volume integrals; FinalizeTcgHistory normalizes after the history MPI sum.
+  pdata->nhist = 18;
   pdata->label[0] = "tcg_raw";
+  for (int n = 0; n < NHISTORY_VARIABLES; ++n) pdata->hdata[n] = 0.0;
 
   MeshBlockPack *pmbp = pm->pmb_pack;
-  if (pmbp->phydro == nullptr && pmbp->pmhd == nullptr) {
-    for (int n = 0; n < pdata->nhist; ++n) pdata->hdata[n] = 0.0;
-    return;
-  }
-
+  if (pmbp->phydro == nullptr && pmbp->pmhd == nullptr) return;
   const bool is_mhd = (pmbp->pmhd != nullptr);
   DvceArray5D<Real> w0, bcc0;
   EOS_Data eos;
@@ -516,7 +514,6 @@ void TcgHistory(HistoryData *pdata, Mesh *pm) {
     bcc0 = pmbp->pmhd->bcc0;
     eos = pmbp->pmhd->peos->eos_data;
   }
-  auto force = (pmbp->pturb != nullptr) ? pmbp->pturb->force : w0;
   auto &size = pmbp->pmb->mb_size;
   auto &indcs = pm->mb_indcs;
   int is = indcs.is, nx1 = indcs.nx1;
@@ -529,22 +526,13 @@ void TcgHistory(HistoryData *pdata, Mesh *pm) {
 
   const Real midplane_width = 10.0;
   const Real cold_temp = tcg.theta_floor*1.01;
-  const Real theta0 = tcg.theta0;
-  const Real z0 = tcg.z0;
   const Real h = tcg.h;
-  const Real rho_z0 = tcg.rho_z0;
   const Real cooling_coef = tcg.cooling_coef;
   const Real thermal_transition = tcg.thermal_transition;
-  const Real disk_balance_width = tcg.disk_balance_width;
-  const Real disk_balance_transition = tcg.disk_balance_transition;
   const Real gm1 = eos.gamma - 1.0;
-  const Real dt = pm->dt;
   const bool cooling = tcg.cooling;
   const bool thermostat = tcg.thermostat;
-  const bool gravity = tcg.gravity;
-  const bool has_turbulence = pmbp->pturb != nullptr;
   const int thermal_mask = tcg.thermal_mask;
-  const Real disk_balance_rate = tcg_disk_balance_rate;
   const int mesh_nx3 = tcg.mesh_nx3;
   const Real x3min_mesh = pm->mesh_size.x3min;
   const Real dx3_mesh = pm->mesh_size.dx3;
@@ -559,245 +547,55 @@ void TcgHistory(HistoryData *pdata, Mesh *pm) {
     k += ks;
     j += js;
 
-    Real &x3min = size.d_view(m).x3min;
-    Real &x3max = size.d_view(m).x3max;
-    Real z = CellCenterX(k - ks, nx3, x3min, x3max);
+    Real z = CellCenterX(k - ks, nx3, size.d_view(m).x3min, size.d_view(m).x3max);
     Real vol = size.d_view(m).dx1*size.d_view(m).dx2*size.d_view(m).dx3;
     Real rho = w0(m, IDN, k, j, i);
     Real pgas = eos.IdealGasPressure(w0(m, IEN, k, j, i));
     Real temp = pgas/rho;
-    Real vx = w0(m, IVX, k, j, i);
-    Real vy = w0(m, IVY, k, j, i);
-    Real vz = w0(m, IVZ, k, j, i);
-    Real cs = eos.IdealHydroSoundSpeed(rho, pgas);
-    Real mach = sqrt(vx*vx + vy*vy + vz*vz)/cs;
-    Real mass = rho*vol;
+    Real v2 = SQR(w0(m, IVX, k, j, i)) + SQR(w0(m, IVY, k, j, i)) +
+              SQR(w0(m, IVZ, k, j, i));
+    Real mach = sqrt(v2)/eos.IdealHydroSoundSpeed(rho, pgas);
     bool in_midplane = TcgAbsZ(z) <= midplane_width;
-    bool in_thermal_atm = TcgAbsZ(z) >= h;
-    Real tcool_bg = TcgBackgroundCoolingTime(z, rho_z0, theta0, z0, h,
-                                             cooling_coef, gm1);
-    Real cooling_mask = TcgThermalMask(z, h, thermal_transition, thermal_mask);
-    Real disk_weight = TcgDiskBalanceWeight(z, disk_balance_width,
-                                            disk_balance_transition);
-    Real disk_weight_dz = TcgDiskBalanceWeightDz(z, disk_balance_width,
-                                                 disk_balance_transition);
-    Real atm_cool_rate = cooling ? cooling_mask*cooling_coef*rho*rho : 0.0;
-    Real disk_cool_rate = 0.0;
-    Real cool_rate = atm_cool_rate + disk_cool_rate;
+    bool in_atmosphere = TcgAbsZ(z) >= h;
+    Real mask = TcgThermalMask(z, h, thermal_transition, thermal_mask);
+    Real cool_rate = cooling ? mask*cooling_coef*rho*rho : 0.0;
     Real heat_rate = 0.0;
-    Real disk_heat_rate = 0.0;
     if (thermostat) {
       int kg = TcgGlobalK(z, x3min_mesh, dx3_mesh, mesh_nx3);
       heat_rate = rho*plane_balance(kg);
     }
-    Real disk_sink_rate = disk_weight*rho*disk_balance_rate;
-    Real v2 = vx*vx + vy*vy + vz*vz;
-    Real eint = pgas/gm1;
-    Real ekin = 0.5*rho*v2;
     Real emag = 0.0;
     if (is_mhd) {
       emag = 0.5*(SQR(bcc0(m, IBX, k, j, i)) + SQR(bcc0(m, IBY, k, j, i)) +
                   SQR(bcc0(m, IBZ, k, j, i)));
     }
-    Real etot = eint + ekin + emag;
-    Real disk_mass_adv = rho*vz*disk_weight_dz;
-    Real disk_energy_adv = (etot + pgas)*vz*disk_weight_dz;
-    Real disk_eint_adv = eint*vz*disk_weight_dz;
-    Real disk_grav_work = gravity ?
-        disk_weight*rho*TcgGravity(z, theta0, z0, h)*vz : 0.0;
-    Real disk_turb_work = 0.0;
-    if (has_turbulence) {
-      Real a1 = force(m, 0, k, j, i);
-      Real a2 = force(m, 1, k, j, i);
-      Real a3 = force(m, 2, k, j, i);
-      Real force_dot_v = a1*vx + a2*vy + a3*vz;
-      Real force_sq = a1*a1 + a2*a2 + a3*a3;
-      disk_turb_work = disk_weight*rho*(force_dot_v + 0.5*force_sq*dt);
-    }
-    Real source_frac = (eint > 0.0) ?
-        fabs(dt*(heat_rate - cool_rate + disk_sink_rate))/eint : 0.0;
 
     array_sum::GlobalSum hvars;
     hvars.the_array[0] = vol;
-    hvars.the_array[1] = mass;
-    hvars.the_array[2] = in_midplane ? mass : 0.0;
-    hvars.the_array[3] = (in_midplane && temp <= cold_temp) ? mass : 0.0;
-    hvars.the_array[4] = temp*vol;
-    hvars.the_array[5] = rho*vol;
-    hvars.the_array[6] = pgas*vol;
-    hvars.the_array[7] = fabs(vz)*vol;
-    hvars.the_array[8] = in_midplane ? temp*vol : 0.0;
-    hvars.the_array[9] = in_midplane ? vol : 0.0;
-    hvars.the_array[10] = in_thermal_atm ? temp*vol : 0.0;
-    hvars.the_array[11] = in_thermal_atm ? vol : 0.0;
-    hvars.the_array[12] = cool_rate*vol;
-    hvars.the_array[13] = heat_rate*vol;
-    hvars.the_array[14] = mach*vol;
-    hvars.the_array[15] = in_thermal_atm ? tcool_bg*vol : 0.0;
-    hvars.the_array[16] = source_frac*vol;
-    hvars.the_array[17] = disk_cool_rate*vol;
-    hvars.the_array[18] = disk_heat_rate*vol;
-    for (int n = 19; n < NHISTORY_VARIABLES; ++n) hvars.the_array[n] = 0.0;
-    hvars.the_array[38] = disk_weight*mass;
-    hvars.the_array[39] = disk_weight*eint*vol;
-    hvars.the_array[40] = disk_weight*ekin*vol;
-    hvars.the_array[41] = disk_weight*etot*vol;
-    hvars.the_array[42] = disk_mass_adv*vol;
-    hvars.the_array[43] = disk_energy_adv*vol;
-    hvars.the_array[44] = disk_eint_adv*vol;
-    hvars.the_array[45] = disk_grav_work*vol;
-    hvars.the_array[46] = disk_turb_work*vol;
+    hvars.the_array[1] = rho*vol;
+    hvars.the_array[2] = pgas*vol;
+    hvars.the_array[3] = temp*vol;
+    hvars.the_array[4] = in_midplane ? temp*vol : 0.0;
+    hvars.the_array[5] = in_midplane ? vol : 0.0;
+    hvars.the_array[6] = in_atmosphere ? temp*vol : 0.0;
+    hvars.the_array[7] = in_atmosphere ? vol : 0.0;
+    hvars.the_array[8] = in_midplane ? rho*vol : 0.0;
+    hvars.the_array[9] = (in_midplane && temp <= cold_temp) ? rho*vol : 0.0;
+    hvars.the_array[10] = mach*vol;
+    hvars.the_array[11] = pgas/gm1*vol;
+    hvars.the_array[12] = 0.5*rho*v2*vol;
+    hvars.the_array[13] = emag*vol;
+    hvars.the_array[14] = cool_rate*vol;
+    hvars.the_array[15] = heat_rate*vol;
     mb_sum += hvars;
   }, Kokkos::Sum<array_sum::GlobalSum>(sum));
 
-  for (int n = 0; n < pdata->nhist; ++n) {
-    pdata->hdata[n] = sum.the_array[n];
+  for (int n = 0; n < 16; ++n) pdata->hdata[n] = sum.the_array[n];
+  // These two powers are already global, so contribute them on one rank only.
+  if (global_variable::my_rank == 0) {
+    pdata->hdata[16] = tcg_disk_balance_target;
+    pdata->hdata[17] = tcg_last_turb_power;
   }
-
-  TcgDiagData diag;
-  Kokkos::parallel_reduce("turb_cgm_diag", Kokkos::RangePolicy<>(DevExeSpace(), 0, nmkji),
-  KOKKOS_LAMBDA(const int &idx, TcgDiagData &mb_diag) {
-    int m = idx/nkji;
-    int k = (idx - m*nkji)/nji;
-    int j = (idx - m*nkji - k*nji)/nx1;
-    int i = (idx - m*nkji - k*nji - j*nx1) + is;
-    k += ks;
-    j += js;
-
-    Real &x1min = size.d_view(m).x1min;
-    Real &x1max = size.d_view(m).x1max;
-    Real &x2min = size.d_view(m).x2min;
-    Real &x2max = size.d_view(m).x2max;
-    Real &x3min = size.d_view(m).x3min;
-    Real &x3max = size.d_view(m).x3max;
-    Real x = CellCenterX(i - is, nx1, x1min, x1max);
-    Real y = CellCenterX(j - js, nx2, x2min, x2max);
-    Real z = CellCenterX(k - ks, nx3, x3min, x3max);
-    Real rho = w0(m, IDN, k, j, i);
-    Real pgas = eos.IdealGasPressure(w0(m, IEN, k, j, i));
-    Real temp = pgas/rho;
-    Real vx = w0(m, IVX, k, j, i);
-    Real vy = w0(m, IVY, k, j, i);
-    Real vz = w0(m, IVZ, k, j, i);
-    Real abs_v = sqrt(vx*vx + vy*vy + vz*vz);
-    Real cs = eos.IdealHydroSoundSpeed(rho, pgas);
-    Real mach = abs_v/cs;
-    Real va2 = 0.0;
-    if (is_mhd) {
-      va2 = (SQR(bcc0(m, IBX, k, j, i)) + SQR(bcc0(m, IBY, k, j, i)) +
-             SQR(bcc0(m, IBZ, k, j, i)))/rho;
-    }
-    Real signal_speed = abs_v + sqrt(cs*cs + va2);
-
-    Real cooling_mask = TcgThermalMask(z, h, thermal_transition, thermal_mask);
-    Real disk_weight = TcgDiskBalanceWeight(z, disk_balance_width,
-                                            disk_balance_transition);
-    Real cool_rate = cooling ? cooling_mask*cooling_coef*rho*rho : 0.0;
-    Real heat_rate = 0.0;
-    if (thermostat) {
-      int kg = TcgGlobalK(z, x3min_mesh, dx3_mesh, mesh_nx3);
-      heat_rate = rho*plane_balance(kg);
-    }
-    Real disk_sink_rate = disk_weight*rho*disk_balance_rate;
-    Real eint = pgas/gm1;
-    Real source_frac = (eint > 0.0) ?
-        fabs(dt*(heat_rate - cool_rate + disk_sink_rate))/eint : 0.0;
-
-    mb_diag.min_temp = fmin(mb_diag.min_temp, temp);
-    mb_diag.max_temp = fmax(mb_diag.max_temp, temp);
-    mb_diag.min_rho = fmin(mb_diag.min_rho, rho);
-    mb_diag.max_rho = fmax(mb_diag.max_rho, rho);
-    mb_diag.max_mach = fmax(mb_diag.max_mach, mach);
-    mb_diag.max_abs_v = fmax(mb_diag.max_abs_v, abs_v);
-    mb_diag.max_source_frac = fmax(mb_diag.max_source_frac, source_frac);
-    if (signal_speed > mb_diag.max_signal_speed) {
-      mb_diag.max_signal_speed = signal_speed;
-      mb_diag.max_signal_x = x;
-      mb_diag.max_signal_y = y;
-      mb_diag.max_signal_z = z;
-    }
-  }, diag);
-
-  Real min_temp = diag.min_temp;
-  Real max_temp = diag.max_temp;
-  Real min_rho = diag.min_rho;
-  Real max_rho = diag.max_rho;
-  Real max_mach = diag.max_mach;
-  Real max_abs_v = diag.max_abs_v;
-  Real max_signal_speed = diag.max_signal_speed;
-  Real max_source_frac = diag.max_source_frac;
-  Real max_signal_x = diag.max_signal_x;
-  Real max_signal_y = diag.max_signal_y;
-  Real max_signal_z = diag.max_signal_z;
-  Real disk_budget[9] = {sum.the_array[38], sum.the_array[39], sum.the_array[40],
-                         sum.the_array[41], sum.the_array[42], sum.the_array[43],
-                         sum.the_array[44], sum.the_array[45], sum.the_array[46]};
-
-#if MPI_PARALLEL_ENABLED
-  MPI_Allreduce(MPI_IN_PLACE, &min_temp, 1, MPI_ATHENA_REAL, MPI_MIN, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, &max_temp, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, &min_rho, 1, MPI_ATHENA_REAL, MPI_MIN, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, &max_rho, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, &max_mach, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, &max_abs_v, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, &max_signal_speed, 1, MPI_ATHENA_REAL, MPI_MAX,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, &max_source_frac, 1, MPI_ATHENA_REAL, MPI_MAX,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, disk_budget, 9, MPI_ATHENA_REAL, MPI_SUM,
-                MPI_COMM_WORLD);
-
-  Real signal_loc[4] = {0.0, 0.0, 0.0, 0.0};
-  if (diag.max_signal_speed >= max_signal_speed) {
-    signal_loc[0] = diag.max_signal_x;
-    signal_loc[1] = diag.max_signal_y;
-    signal_loc[2] = diag.max_signal_z;
-    signal_loc[3] = 1.0;
-  }
-  MPI_Allreduce(MPI_IN_PLACE, signal_loc, 4, MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
-  if (signal_loc[3] > 0.0) {
-    max_signal_x = signal_loc[0]/signal_loc[3];
-    max_signal_y = signal_loc[1]/signal_loc[3];
-    max_signal_z = signal_loc[2]/signal_loc[3];
-  }
-#endif
-
-  pdata->hdata[19] = min_temp;
-  pdata->hdata[20] = max_temp;
-  pdata->hdata[21] = min_rho;
-  pdata->hdata[22] = max_rho;
-  pdata->hdata[23] = max_mach;
-  pdata->hdata[24] = max_abs_v;
-  pdata->hdata[25] = max_signal_speed;
-  pdata->hdata[26] = max_source_frac;
-  pdata->hdata[27] = max_signal_x;
-  pdata->hdata[28] = max_signal_y;
-  pdata->hdata[29] = max_signal_z;
-  pdata->hdata[30] = tcg_last_turb_power;
-  pdata->hdata[31] = tcg_global_balance_target;
-  pdata->hdata[32] = tcg_disk_turb_power;
-  pdata->hdata[33] = tcg_disk_balance_target;
-  pdata->hdata[34] = tcg_applied_cool_src;
-  pdata->hdata[35] = tcg_applied_heat_src;
-  pdata->hdata[36] = tcg_applied_disk_src;
-  pdata->hdata[37] = tcg_applied_net_src;
-  pdata->hdata[38] = disk_budget[0];
-  pdata->hdata[39] = disk_budget[1];
-  pdata->hdata[40] = disk_budget[2];
-  pdata->hdata[41] = disk_budget[3];
-  pdata->hdata[42] = disk_budget[4];
-  pdata->hdata[43] = disk_budget[5];
-  pdata->hdata[44] = disk_budget[6];
-  pdata->hdata[45] = disk_budget[7];
-  pdata->hdata[46] = disk_budget[8];
-
-#if MPI_PARALLEL_ENABLED
-  if (global_variable::my_rank != 0) {
-    for (int n = 19; n < pdata->nhist; ++n) {
-      pdata->hdata[n] = 0.0;
-    }
-  }
-#endif
 }
 
 } // namespace
