@@ -92,7 +92,13 @@ void FinalizeTcgHistory(HistoryData *pdata) {
   pdata->hdata[5] = raw[6]*vol_atm_inv;
   pdata->hdata[6] = raw[9]*mass_mid_inv;
   pdata->hdata[7] = raw[10]*vol_inv;
-  for (int n = 8; n < pdata->nhist; ++n) pdata->hdata[n] = raw[n + 3];
+  for (int n = 8; n < 15; ++n) pdata->hdata[n] = raw[n + 3];
+  const char *energies[4] = {"ekin_pl", "emag_pl", "ekin_vol", "emag_vol"};
+  pdata->nhist = 19;
+  for (int n = 0; n < 4; ++n) {
+    pdata->label[15 + n] = energies[n];
+    pdata->hdata[15 + n] = raw[18 + n];
+  }
 }
 
 } // namespace

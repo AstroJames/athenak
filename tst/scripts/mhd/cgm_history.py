@@ -1,6 +1,6 @@
 """Check the compact CGM history against independently integrated 3-D snapshots.
 
-Build with -DPROBLEM=turb_cgm. Covers hydro, MHD, and a cold-floor control;
+Build with -DPROBLEM=turb_cgm. Covers hydro, MHD, cold gas and a nonzero mean B;
 run(nproc=...) additionally exercises history reductions across MPI ranks.
 """
 import logging
@@ -21,8 +21,9 @@ logger = logging.getLogger('athena' + __name__[7:])
 PREFIX = 'CGMHistory'
 COLUMNS = ('time dt mass mean_rho mean_pgas mean_T mean_T_mid mean_T_atm '
            'fcold_mid mean_mach eth ekin emag cool_src heat_src '
-           'disk_bal turb_src').split()
-CASES = [('hydro', 'hot', 1e6), ('mhd', 'hot', 1e6), ('hydro', 'cold', 1e7)]
+           'disk_bal turb_src ekin_pl emag_pl ekin_vol emag_vol').split()
+CASES = [('hydro', 'hot', 1e6), ('mhd', 'hot', 1e6), ('hydro', 'cold', 1e7),
+         ('mhd', 'mean', 1e6)]
 
 
 def run(nproc=1, **kwargs):
@@ -41,6 +42,9 @@ def run(nproc=1, **kwargs):
             args = [f'job/basename={PREFIX}_{fluid}_{state}', 'time/tlim=5',
                     'time/nlim=4', 'time/integrator=rk3',
                     f'problem/temp_floor_cgs={floor}']
+            if state == 'mean':
+                args += ['spectral_ic/b_mean_x=0.03', 'spectral_ic/b_mean_y=-0.02',
+                         'spectral_ic/b_mean_z=0.01']
             for axis, cells in ((1, 16), (2, 16), (3, 32)):
                 args += [f'mesh/nx{axis}={cells}', f'meshblock/nx{axis}=8']
             if nproc == 1:
@@ -104,6 +108,24 @@ def analyze():
                     'emag': magnetic.sum()*dv,
                     'cool_src': (cooling*rho**2*mask[:, None, None]).sum()*dv,
                 }
+                for suffix, axes in [('pl', (1, 2)), ('vol', (0, 1, 2))]:
+                    dv2 = sum((fields['vel'+a] - fields['vel'+a].mean(
+                        axis=axes, keepdims=True))**2 for a in 'xyz')
+                    db2 = (sum((fields[f'bcc{a}'] - fields[f'bcc{a}'].mean(
+                        axis=axes, keepdims=True))**2 for a in (1, 2, 3))
+                           if fluid == 'mhd' else np.zeros_like(rho))
+                    expected['ekin_'+suffix] = (0.5*rho*dv2).sum()*dv
+                    expected['emag_'+suffix] = (0.5*db2).sum()*dv
+                    if fluid == 'mhd' and row > 0:
+                        np.testing.assert_allclose(
+                            hist['ekin_'+suffix][row]/hist['emag_'+suffix][row],
+                            expected['ekin_'+suffix]/expected['emag_'+suffix], rtol=6e-7)
+                if fluid == 'mhd':
+                    np.testing.assert_allclose(
+                        (2.0/3.0)*hist['eth'][row]/hist['emag'][row],
+                        pressure.mean()/magnetic.mean(), rtol=6e-7)
+                    assert hist['emag_pl'][row] <= hist['emag_vol'][row]*(1+1e-12)
+                    assert hist['emag_vol'][row] <= hist['emag'][row]*(1+1e-12)
                 for key, value in expected.items():
                     # Snapshots are float32, whereas histories retain float64 precision.
                     np.testing.assert_allclose(hist[key][row], value, rtol=3e-7,
@@ -113,7 +135,8 @@ def analyze():
             if fluid == 'mhd':
                 assert (hist['emag'] > 0).all(), name
             else:
-                assert (hist['emag'] == 0).all(), name
+                for key in ('emag', 'emag_pl', 'emag_vol'):
+                    assert (hist[key] == 0).all(), name
     except (AssertionError, OSError, ValueError, KeyError) as error:
         logger.warning('CGM history regression failed: %s', error, exc_info=True)
         return False

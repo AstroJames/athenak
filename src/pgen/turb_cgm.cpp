@@ -497,7 +497,7 @@ void TcgSourceTerms(Mesh *pm, const Real bdt) {
 
 void TcgHistory(HistoryData *pdata, Mesh *pm) {
   // Raw volume integrals; FinalizeTcgHistory normalizes after the history MPI sum.
-  pdata->nhist = 18;
+  pdata->nhist = 22;
   pdata->label[0] = "tcg_raw";
   for (int n = 0; n < NHISTORY_VARIABLES; ++n) pdata->hdata[n] = 0.0;
 
@@ -537,6 +537,52 @@ void TcgHistory(HistoryData *pdata, Mesh *pm) {
   const Real x3min_mesh = pm->mesh_size.x3min;
   const Real dx3_mesh = pm->mesh_size.dx3;
   auto plane_balance = tcg_plane_balance->d_view;
+  // Horizontal means combine all blocks/ranks before any fluctuations are formed.
+  // Uniform z planes are required by the existing thermostat and these diagnostics.
+  if (pm->multilevel) {
+    std::cerr << "turb_cgm history requires a uniform, non-AMR mesh." << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+  DualArray1D<Real> means("tcg_history_means", 7*mesh_nx3);
+  auto mean = means.d_view;
+  Kokkos::deep_copy(mean, 0.0);
+  Kokkos::parallel_for("tcg_history_means",
+      Kokkos::RangePolicy<>(DevExeSpace(), 0, nmkji),
+  KOKKOS_LAMBDA(const int &idx) {
+    int m = idx/nkji;
+    int k = (idx - m*nkji)/nji;
+    int j = (idx - m*nkji - k*nji)/nx1;
+    int i = (idx - m*nkji - k*nji - j*nx1) + is;
+    k += ks;
+    j += js;
+    Real z = CellCenterX(k - ks, nx3, size.d_view(m).x3min, size.d_view(m).x3max);
+    int kg = TcgGlobalK(z, x3min_mesh, dx3_mesh, mesh_nx3);
+    Real vol = size.d_view(m).dx1*size.d_view(m).dx2*size.d_view(m).dx3;
+    Kokkos::atomic_add(&mean(7*kg), vol);
+    for (int n = 0; n < 3; ++n) {
+      Kokkos::atomic_add(&mean(7*kg + 1 + n), w0(m, IVX+n, k, j, i)*vol);
+      if (is_mhd) {
+        Kokkos::atomic_add(&mean(7*kg + 4 + n), bcc0(m, IBX+n, k, j, i)*vol);
+      }
+    }
+  });
+  means.modify_device();
+  means.sync_host();
+#if MPI_PARALLEL_ENABLED
+  MPI_Allreduce(MPI_IN_PLACE, means.h_view.data(), 7*mesh_nx3,
+                MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
+#endif
+  Kokkos::Array<Real, 6> box_mean = {};
+  Real total_vol = 0.0;
+  for (int k = 0; k < mesh_nx3; ++k) {
+    Real vol = means.h_view(7*k);
+    total_vol += vol;
+    for (int n = 0; n < 6; ++n) box_mean[n] += means.h_view(7*k + 1 + n);
+    for (int n = 1; n < 7; ++n) means.h_view(7*k + n) /= vol;
+  }
+  for (int n = 0; n < 6; ++n) box_mean[n] /= total_vol;
+  means.modify_host();
+  means.sync_device();
   array_sum::GlobalSum sum;
   Kokkos::parallel_reduce("turb_cgm_hist", Kokkos::RangePolicy<>(DevExeSpace(), 0, nmkji),
   KOKKOS_LAMBDA(const int &idx, array_sum::GlobalSum &mb_sum) {
@@ -587,10 +633,27 @@ void TcgHistory(HistoryData *pdata, Mesh *pm) {
     hvars.the_array[13] = emag*vol;
     hvars.the_array[14] = cool_rate*vol;
     hvars.the_array[15] = heat_rate*vol;
+    // Form residuals directly: subtracting total and mean energies loses precision.
+    int kg = TcgGlobalK(z, x3min_mesh, dx3_mesh, mesh_nx3);
+    for (int definition = 0; definition < 2; ++definition) {
+      Real dv2 = 0.0, db2 = 0.0;
+      for (int n = 0; n < 3; ++n) {
+        Real vmean = (definition == 0) ? mean(7*kg + 1 + n) : box_mean[n];
+        Real dv = w0(m, IVX+n, k, j, i) - vmean;
+        dv2 += dv*dv;
+        if (is_mhd) {
+          Real bmean = (definition == 0) ? mean(7*kg + 4 + n) : box_mean[3+n];
+          Real db = bcc0(m, IBX+n, k, j, i) - bmean;
+          db2 += db*db;
+        }
+      }
+      hvars.the_array[18 + 2*definition] = 0.5*rho*dv2*vol;
+      hvars.the_array[19 + 2*definition] = 0.5*db2*vol;
+    }
     mb_sum += hvars;
   }, Kokkos::Sum<array_sum::GlobalSum>(sum));
 
-  for (int n = 0; n < 16; ++n) pdata->hdata[n] = sum.the_array[n];
+  for (int n = 0; n < 22; ++n) pdata->hdata[n] = sum.the_array[n];
   // These two powers are already global, so contribute them on one rank only.
   if (global_variable::my_rank == 0) {
     pdata->hdata[16] = tcg_disk_balance_target;

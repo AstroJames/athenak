@@ -372,7 +372,7 @@ user_hist_only = true
 dt = 5.0
 ```
 
-The compact `.user.hst` contains these 17 columns, in order:
+The compact `.user.hst` contains 21 columns: these 17 baseline columns, followed by four turbulent energies:
 
 | Columns | Meaning |
 | --- | --- |
@@ -403,7 +403,25 @@ checks, constant region volumes, duplicate/zero powers, and detailed disk-window
 budgets are omitted. Column positions have changed: read the header by name.
 When restarting an older run with this version, use a fresh basename/output
 location so the new schema does not get appended to the old history file.
-Planar- and volume-subtracted fluctuation diagnostics are not part of this cleanup.
+The four appended columns are `ekin_pl`, `emag_pl`, `ekin_vol`, and `emag_vol`.
+For each velocity/magnetic component $q^i$, `pl` subtracts the volume-weighted
+horizontal mean $\langle q^i\rangle_{xy}(z)$, while `vol` subtracts the
+volume-weighted whole-box mean $\langle q^i\rangle_V$. The energies are
+$E_{\rm kin,turb}=\frac12\int\rho|\delta\mathbf v|^2\,dV$ and
+$E_{\rm mag,turb}=\frac12\int|\delta\mathbf B|^2\,dV$.
+Means combine all MeshBlocks and MPI ranks before forming residuals. These
+histories require a uniform, non-AMR mesh. Kinetic energy is density weighted,
+but the velocity mean is volume weighted; no additive mean/fluctuating kinetic
+energy split is assumed. Magnetic turbulent energies vanish in hydro.
+
+Plot `ekin_pl/emag_pl` and `ekin_vol/emag_vol` for the two turbulent energy
+ratios. Plasma beta uses the **total** magnetic field:
+$\beta_{\rm eff}=(\gamma-1)E_{\rm th}/E_{\rm mag}$, a ratio of integrated
+pressures, not the volume mean of local beta. Do not substitute `emag_pl` or
+`emag_vol` into beta. Ratios are derived during analysis, not duplicated as
+history columns; zero denominators should be masked as undefined.
+The corresponding height profiles use plane-averaged energy densities computed
+from the primitive snapshots, preserving signed $z$.
 
 For a clean run without severe source clipping, the key budget checks are:
 
