@@ -497,7 +497,7 @@ void TcgSourceTerms(Mesh *pm, const Real bdt) {
 
 void TcgHistory(HistoryData *pdata, Mesh *pm) {
   // Raw volume integrals; FinalizeTcgHistory normalizes after the history MPI sum.
-  pdata->nhist = 22;
+  pdata->nhist = 25;
   pdata->label[0] = "tcg_raw";
   for (int n = 0; n < NHISTORY_VARIABLES; ++n) pdata->hdata[n] = 0.0;
 
@@ -519,6 +519,8 @@ void TcgHistory(HistoryData *pdata, Mesh *pm) {
   int is = indcs.is, nx1 = indcs.nx1;
   int js = indcs.js, nx2 = indcs.nx2;
   int ks = indcs.ks, nx3 = indcs.nx3;
+  const bool multi_d = pm->multi_d;
+  const bool three_d = pm->three_d;
   const int nmkji = pmbp->nmb_thispack*nx3*nx2*nx1;
   const int nkji = nx3*nx2*nx1;
   const int nji = nx2*nx1;
@@ -650,10 +652,32 @@ void TcgHistory(HistoryData *pdata, Mesh *pm) {
       hvars.the_array[18 + 2*definition] = 0.5*rho*dv2*vol;
       hvars.the_array[19 + 2*definition] = 0.5*db2*vol;
     }
+    // Centered curl of the full velocity, using synchronized primitive ghost cells.
+    // Accumulate moments first; normalize and take square roots after the MPI sum.
+    Real wx = 0.0;
+    Real wy = -(w0(m, IVZ, k, j, i+1) - w0(m, IVZ, k, j, i-1)) /
+               (2.0*size.d_view(m).dx1);
+    Real wz = (w0(m, IVY, k, j, i+1) - w0(m, IVY, k, j, i-1)) /
+              (2.0*size.d_view(m).dx1);
+    if (multi_d) {
+      wx += (w0(m, IVZ, k, j+1, i) - w0(m, IVZ, k, j-1, i)) /
+            (2.0*size.d_view(m).dx2);
+      wz -= (w0(m, IVX, k, j+1, i) - w0(m, IVX, k, j-1, i)) /
+            (2.0*size.d_view(m).dx2);
+    }
+    if (three_d) {
+      wx -= (w0(m, IVY, k+1, j, i) - w0(m, IVY, k-1, j, i)) /
+            (2.0*size.d_view(m).dx3);
+      wy += (w0(m, IVX, k+1, j, i) - w0(m, IVX, k-1, j, i)) /
+            (2.0*size.d_view(m).dx3);
+    }
+    hvars.the_array[22] = sqrt(wx*wx + wy*wy + wz*wz)*vol;
+    hvars.the_array[23] = (wx*wx + wy*wy)*vol;
+    hvars.the_array[24] = wz*wz*vol;
     mb_sum += hvars;
   }, Kokkos::Sum<array_sum::GlobalSum>(sum));
 
-  for (int n = 0; n < 22; ++n) pdata->hdata[n] = sum.the_array[n];
+  for (int n = 0; n < 25; ++n) pdata->hdata[n] = sum.the_array[n];
   // These two powers are already global, so contribute them on one rank only.
   if (global_variable::my_rank == 0) {
     pdata->hdata[16] = tcg_disk_balance_target;

@@ -372,7 +372,8 @@ user_hist_only = true
 dt = 5.0
 ```
 
-The compact `.user.hst` contains 21 columns: these 17 baseline columns, followed by four turbulent energies:
+The compact `.user.hst` contains 25 columns: these 17 baseline columns, followed by four turbulent
+energies and four vorticity statistics:
 
 | Columns | Meaning |
 | --- | --- |
@@ -403,7 +404,7 @@ checks, constant region volumes, duplicate/zero powers, and detailed disk-window
 budgets are omitted. Column positions have changed: read the header by name.
 When restarting an older run with this version, use a fresh basename/output
 location so the new schema does not get appended to the old history file.
-The four appended columns are `ekin_pl`, `emag_pl`, `ekin_vol`, and `emag_vol`.
+The four turbulent-energy columns are `ekin_pl`, `emag_pl`, `ekin_vol`, and `emag_vol`.
 For each velocity/magnetic component $q^i$, `pl` subtracts the volume-weighted
 horizontal mean $\langle q^i\rangle_{xy}(z)$, while `vol` subtracts the
 volume-weighted whole-box mean $\langle q^i\rangle_V$. The energies are
@@ -422,6 +423,25 @@ pressures, not the volume mean of local beta. Do not substitute `emag_pl` or
 history columns; zero denominators should be masked as undefined.
 The corresponding height profiles use plane-averaged energy densities computed
 from the primitive snapshots, preserving signed $z$.
+
+The vorticity statistics use $\boldsymbol\omega=\nabla\times\mathbf v$ of the
+**full velocity**, including any height-dependent mean shear. All four are
+volume weighted and have units of inverse code time (Myr$^{-1}$ in these inputs):
+
+| Column | Definition |
+| --- | --- |
+| `vort_mean` | $\langle\lVert\boldsymbol\omega\rVert\rangle_V$ |
+| `vort_rms` | $\sqrt{\langle\lVert\boldsymbol\omega\rVert^2\rangle_V}$ |
+| `vort_xy` | $\sqrt{\langle(\omega^x)^2+(\omega^y)^2\rangle_V}$, horizontal RMS magnitude |
+| `vort_z` | $\sqrt{\langle(\omega^z)^2\rangle_V}$, vertical RMS component |
+
+The curl uses second-order centered differences with synchronized ghost cells
+across MeshBlocks/MPI ranks and the configured physical boundaries. Moments are
+summed globally before normalization and square roots. Mean enstrophy is
+`0.5*vort_rms**2`; the horizontal statistic sums two components, so isotropic
+vorticity has `vort_xy**2 = 2*vort_z**2`. Subtracting a constant whole-volume
+velocity mean does not change the curl; subtracting a height-dependent planar
+mean generally does, and is not applied to these columns.
 
 For a clean run without severe source clipping, the key budget checks are:
 

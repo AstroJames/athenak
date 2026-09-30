@@ -99,6 +99,15 @@ void FinalizeTcgHistory(HistoryData *pdata) {
     pdata->label[15 + n] = energies[n];
     pdata->hdata[15 + n] = raw[18 + n];
   }
+  pdata->nhist = 23;
+  pdata->label[19] = "vort_mean";
+  pdata->label[20] = "vort_rms";
+  pdata->label[21] = "vort_xy";
+  pdata->label[22] = "vort_z";
+  pdata->hdata[19] = raw[22]*vol_inv;
+  pdata->hdata[20] = std::sqrt((raw[23] + raw[24])*vol_inv);
+  pdata->hdata[21] = std::sqrt(raw[23]*vol_inv);
+  pdata->hdata[22] = std::sqrt(raw[24]*vol_inv);
 }
 
 } // namespace

@@ -21,12 +21,13 @@ logger = logging.getLogger('athena' + __name__[7:])
 PREFIX = 'CGMHistory'
 COLUMNS = ('time dt mass mean_rho mean_pgas mean_T mean_T_mid mean_T_atm '
            'fcold_mid mean_mach eth ekin emag cool_src heat_src '
-           'disk_bal turb_src ekin_pl emag_pl ekin_vol emag_vol').split()
+           'disk_bal turb_src ekin_pl emag_pl ekin_vol emag_vol '
+           'vort_mean vort_rms vort_xy vort_z').split()
 CASES = [('hydro', 'hot', 1e6), ('mhd', 'hot', 1e6), ('hydro', 'cold', 1e7),
          ('mhd', 'mean', 1e6)]
 
 
-def run(nproc=1, **kwargs):
+def run(nproc=1, block_size=8, **kwargs):
     path = Path(f'build/src/{PREFIX}.athinput').resolve()
     try:
         for fluid, state, floor in CASES:
@@ -46,7 +47,7 @@ def run(nproc=1, **kwargs):
                 args += ['spectral_ic/b_mean_x=0.03', 'spectral_ic/b_mean_y=-0.02',
                          'spectral_ic/b_mean_z=0.01']
             for axis, cells in ((1, 16), (2, 16), (3, 32)):
-                args += [f'mesh/nx{axis}={cells}', f'meshblock/nx{axis}=8']
+                args += [f'mesh/nx{axis}={cells}', f'meshblock/nx{axis}={block_size}']
             if nproc == 1:
                 athena.run(os.path.relpath(path, REPO / 'inputs'), args)
             else:
@@ -108,6 +109,24 @@ def analyze():
                     'emag': magnetic.sum()*dv,
                     'cool_src': (cooling*rho**2*mask[:, None, None]).sum()*dv,
                 }
+                # Global finite differences cross former block/rank boundaries.
+                # Reflecting z walls extend tangential velocities evenly.
+                def derivative(field, axis):
+                    spacing = (200, 100, 100)[axis]/field.shape[axis]
+                    if axis == 0:
+                        padded = np.pad(field, ((1, 1), (0, 0), (0, 0)), mode='edge')
+                        return (padded[2:] - padded[:-2])/(2*spacing)
+                    return (np.roll(field, -1, axis)
+                            - np.roll(field, 1, axis))/(2*spacing)
+
+                vx, vy, vz = (fields['vel'+a] for a in 'xyz')
+                wx = derivative(vz, 1) - derivative(vy, 0)
+                wy = derivative(vx, 0) - derivative(vz, 2)
+                wz = derivative(vy, 2) - derivative(vx, 1)
+                wxy2, wz2 = wx**2 + wy**2, wz**2
+                expected.update(vort_mean=np.sqrt(wxy2 + wz2).mean(),
+                                vort_rms=np.sqrt((wxy2 + wz2).mean()),
+                                vort_xy=np.sqrt(wxy2.mean()), vort_z=np.sqrt(wz2.mean()))
                 for suffix, axes in [('pl', (1, 2)), ('vol', (0, 1, 2))]:
                     dv2 = sum((fields['vel'+a] - fields['vel'+a].mean(
                         axis=axes, keepdims=True))**2 for a in 'xyz')
@@ -130,6 +149,11 @@ def analyze():
                     # Snapshots are float32, whereas histories retain float64 precision.
                     np.testing.assert_allclose(hist[key][row], value, rtol=3e-7,
                                                atol=1e-14, err_msg=f'{name}/{row}/{key}')
+            for key in ('vort_mean', 'vort_rms', 'vort_xy', 'vort_z'):
+                assert hist[key][0] == 0 and hist[key][-1] > 0, (name, key)
+            np.testing.assert_allclose(hist['vort_rms']**2,
+                                       hist['vort_xy']**2 + hist['vort_z']**2, rtol=1e-13)
+            assert (hist['vort_mean'] <= hist['vort_rms']*(1+1e-13)).all(), name
             assert hist['ekin'][-1] > 0 and hist['mean_mach'][-1] > 0, name
             assert hist['fcold_mid'][0] == (1.0 if state == 'cold' else 0.0), name
             if fluid == 'mhd':
