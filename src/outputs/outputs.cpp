@@ -53,6 +53,7 @@
 
 #include "outputs.hpp"
 #include "power_spectrum.hpp"
+#include "khi_diagnostics.hpp"
 
 //----------------------------------------------------------------------------------------
 // Outputs constructor
@@ -94,7 +95,9 @@ Outputs::Outputs(ParameterInput *pin, Mesh *pm) {
       if (opar.file_type.compare("hst") != 0 &&
           opar.file_type.compare("rst") != 0 &&
           opar.file_type.compare("log") != 0 &&
-          opar.file_type.compare("trk") != 0) {
+          opar.file_type.compare("trk") != 0 &&
+          opar.file_type != "khi_hst" && opar.file_type != "khi_profiles" &&
+          opar.file_type != "cgm_profiles") {
         if (opar.file_type.compare("power_spectrum") == 0) {
           opar.variable = pin->GetOrAddString(opar.block_name, "variable", "velocity");
           opar.fft_backend =
@@ -191,7 +194,9 @@ Outputs::Outputs(ParameterInput *pin, Mesh *pm) {
       if (opar.file_type.compare("hst") != 0 &&
           opar.file_type.compare("rst") != 0 &&
           opar.file_type.compare("log") != 0 &&
-          opar.file_type.compare("trk") != 0) {
+          opar.file_type.compare("trk") != 0 &&
+          opar.file_type != "khi_hst" && opar.file_type != "khi_profiles" &&
+          opar.file_type != "cgm_profiles") {
         if (opar.file_type.compare("power_spectrum") == 0) {
           opar.variable = pin->GetOrAddString(opar.block_name, "variable", "velocity");
           opar.fft_backend =
@@ -235,6 +240,19 @@ Outputs::Outputs(ParameterInput *pin, Mesh *pm) {
 
       // Construct new BaseTypeOutput according to file format
       // NEW_OUTPUT_TYPES: Add block to construct new types here
+      if (opar.file_type == "cgm_profiles" || opar.file_type == "khi_profiles" ||
+          opar.file_type == "khi_hst") {
+        if (opar.gid >= 0 || opar.include_gzs || opar.slice1 || opar.slice2 || opar.slice3) {
+          std::cerr << "Planar diagnostics do not support ghost, block or slice selection.\n";
+          std::exit(EXIT_FAILURE);
+        }
+        for (auto *out : pout_list) {
+          if (out->out_params.file_type == opar.file_type) {
+            std::cerr << "Only one " << opar.file_type << " output block is supported.\n";
+            std::exit(EXIT_FAILURE);
+          }
+        }
+      }
       BaseTypeOutput *pnode;
       if (opar.file_type.compare("tab") == 0) {
         pnode = new FormattedTableOutput(pin,pm,opar);
@@ -287,6 +305,12 @@ Outputs::Outputs(ParameterInput *pin, Mesh *pm) {
       } else if (opar.file_type.compare("bin") == 0) {
         pnode = new MeshBinaryOutput(pin,pm,opar);
         pout_list.insert(pout_list.begin(),pnode);
+      } else if (opar.file_type == "khi_hst" || opar.file_type == "khi_profiles") {
+        pnode = new KhiDiagnosticsOutput(pin, pm, opar);
+        pout_list.insert(pout_list.begin(), pnode);
+      } else if (opar.file_type == "cgm_profiles") {
+        pnode = new CgmProfilesOutput(pin, pm, opar);
+        pout_list.insert(pout_list.begin(), pnode);
       } else if (opar.file_type.compare("power_spectrum") == 0) {
         pnode = new PowerSpectrumOutput(pin, pm, opar);
         pout_list.insert(pout_list.begin(), pnode);

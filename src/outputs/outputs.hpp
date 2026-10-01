@@ -268,6 +268,20 @@ class FormattedTableOutput : public BaseTypeOutput {
 };
 
 //----------------------------------------------------------------------------------------
+//! \class CgmProfilesOutput
+//! \brief Horizontal averages at each native z plane.
+
+class CgmProfilesOutput : public BaseTypeOutput {
+ public:
+  CgmProfilesOutput(ParameterInput *pin, Mesh *pm, OutputParameters op);
+  void LoadOutputData(Mesh *pm) override;
+  void WriteOutputFile(Mesh *pm, ParameterInput *pin) override;
+
+ private:
+  std::vector<std::vector<Real>> rows_;
+};
+
+//----------------------------------------------------------------------------------------
 //! \class HistoryOutput
 //  \brief derived BaseTypeOutput class for history data
 

@@ -143,3 +143,8 @@ dt = 25.0
 <output4>
 file_type = rst
 dt = 50.0
+
+# Horizontal averages at each signed z; independent of 3-D snapshot cadence.
+<output5>
+file_type = cgm_profiles
+dt = 5.0

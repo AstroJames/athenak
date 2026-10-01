@@ -421,8 +421,44 @@ $\beta_{\rm eff}=(\gamma-1)E_{\rm th}/E_{\rm mag}$, a ratio of integrated
 pressures, not the volume mean of local beta. Do not substitute `emag_pl` or
 `emag_vol` into beta. Ratios are derived during analysis, not duplicated as
 history columns; zero denominators should be masked as undefined.
-The corresponding height profiles use plane-averaged energy densities computed
-from the primitive snapshots, preserving signed $z$.
+Native height profiles use `file_type = cgm_profiles` in a separate output block:
+
+```text
+<output5>
+file_type = cgm_profiles
+dt = 5.0
+```
+
+The canonical turbulence inputs enable this output every 5 Myr, independently of
+3-D snapshot cadence. Files are `<basename>.cgm_profiles.00000.tab`, etc., with
+17-digit precision, time/cycle metadata and one row per native signed cell-center
+$z$. Restart files retain the profile counter and cadence. The usual `dcycle`
+option can select a cycle cadence instead of `dt`. Use one `cgm_profiles` block
+per run; it describes the full mesh, without slice or MeshBlock selection.
+
+Columns are `z`, `volume`, `mean_rho`, `mean_pgas`, `mean_T`, the volume-weighted
+component means `vx vy vz Bx By Bz`, `eth ekin emag`,
+`ekin_pl emag_pl ekin_vol emag_vol`, `vort_mean vort_rms vort_xy vort_z`,
+`ek_em_pl ek_em_vol`, and `beta`. All values use code units. `volume` is the
+volume of the horizontal cell slab. Profile energies are **mean energy densities**;
+summing them times `volume` recovers the corresponding whole-box history energies.
+`mean_T` is the plane average of $p/\rho$, not the ratio of the means. Ratios
+`ek_em_pl` and `ek_em_vol` use the plane-averaged turbulent energy densities;
+`beta` is plane-averaged gas pressure divided by total magnetic energy density.
+A zero denominator produces `nan`; hydro magnetic fields/energies are zero.
+
+The plane and whole-box field means are reduced over all ranks before a second
+pass forms the residual energies directly, using the same definitions as the
+history. Vorticity definitions below apply separately within each plane; combine
+RMS statistics by averaging their squares with volume weights before taking a
+square root. Reflecting vertical boundaries are supported. These profiles require
+uniform, non-AMR, 3-D Newtonian ideal hydro or MHD.
+
+The cooperative device reductions, compact MPI plane sums, normalization, table
+writer and output counters are shared with `khi_profiles`/`khi_hst`, factored from
+`dev/khi-dynamo`. Existing KHI column names, all three plane orientations and
+lower/upper shear-layer regions retain their definitions. No full 3-D fields are
+gathered for profile output.
 
 The vorticity statistics use $\boldsymbol\omega=\nabla\times\mathbf v$ of the
 **full velocity**, including any height-dependent mean shear. All four are

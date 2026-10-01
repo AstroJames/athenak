@@ -95,6 +95,8 @@ add_executable(
         outputs/eventlog.cpp
         outputs/formatted_table.cpp
         outputs/history.cpp
+        outputs/khi_diagnostics.cpp
+        outputs/cgm_profiles.cpp
         outputs/restart.cpp
         outputs/coarsened_binary.cpp
         outputs/track_prtcl.cpp

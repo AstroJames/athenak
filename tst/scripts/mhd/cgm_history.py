@@ -28,6 +28,10 @@ CASES = [('hydro', 'hot', 1e6), ('mhd', 'hot', 1e6), ('hydro', 'cold', 1e7),
 
 
 def run(nproc=1, block_size=8, **kwargs):
+    for directory in (Path('build/src'), Path('build/src/bin')):
+        for old in directory.glob(PREFIX + '*'):
+            if old.is_file():
+                old.unlink()
     path = Path(f'build/src/{PREFIX}.athinput').resolve()
     try:
         for fluid, state, floor in CASES:
@@ -38,7 +42,8 @@ def run(nproc=1, block_size=8, **kwargs):
             text += ('\n<output1>\nfile_type = hst\nuser_hist_only = true\n'
                      'dt = 1000\ndata_format = %24.16e\n'
                      f'\n<output2>\nfile_type = bin\nvariable = {primitive}\n'
-                     'id = prim\ndt = 1000\n')
+                     'id = prim\ndt = 1000\n'
+                     '\n<output3>\nfile_type = cgm_profiles\ndt = 1000\n')
             path.write_text(text)
             args = [f'job/basename={PREFIX}_{fluid}_{state}', 'time/tlim=5',
                     'time/nlim=4', 'time/integrator=rk3',
@@ -145,6 +150,62 @@ def analyze():
                         pressure.mean()/magnetic.mean(), rtol=6e-7)
                     assert hist['emag_pl'][row] <= hist['emag_vol'][row]*(1+1e-12)
                     assert hist['emag_vol'][row] <= hist['emag'][row]*(1+1e-12)
+                profile_path = root / f'{name}.cgm_profiles.{row:05d}.tab'
+                lines = profile_path.read_text().splitlines()
+                names = next(line[2:].split() for line in lines
+                             if line.startswith('# z '))
+                profile = dict(zip(names, np.loadtxt(profile_path, ndmin=2).T))
+                assert len(names) == 25 and len(profile['z']) == len(z), profile_path
+                meta = next(line for line in lines if line.startswith('# time='))
+                np.testing.assert_allclose(float(meta.split()[1].split('=')[1]),
+                                           hist['time'][row])
+                plane = {
+                    'z': z, 'volume': np.full_like(z, volume/len(z)),
+                    'mean_rho': rho.mean((1, 2)), 'mean_pgas': pressure.mean((1, 2)),
+                    'mean_T': temp.mean((1, 2)), 'eth': eint.mean((1, 2)),
+                    'ekin': (0.5*rho*v2).mean((1, 2)), 'emag': magnetic.mean((1, 2)),
+                    'vort_mean': np.sqrt(wxy2 + wz2).mean((1, 2)),
+                    'vort_rms': np.sqrt((wxy2 + wz2).mean((1, 2))),
+                    'vort_xy': np.sqrt(wxy2.mean((1, 2))),
+                    'vort_z': np.sqrt(wz2.mean((1, 2))),
+                }
+                for a, axis in enumerate('xyz', 1):
+                    plane['v'+axis] = fields['vel'+axis].mean((1, 2))
+                    plane['B'+axis] = (fields[f'bcc{a}'].mean((1, 2))
+                                       if fluid == 'mhd' else np.zeros_like(z))
+                for suffix, axes in [('pl', (1, 2)), ('vol', (0, 1, 2))]:
+                    dv2 = sum((fields['vel'+a] - fields['vel'+a].mean(
+                        axis=axes, keepdims=True))**2 for a in 'xyz')
+                    db2 = (sum((fields[f'bcc{a}'] - fields[f'bcc{a}'].mean(
+                        axis=axes, keepdims=True))**2 for a in (1, 2, 3))
+                           if fluid == 'mhd' else np.zeros_like(rho))
+                    plane['ekin_'+suffix] = (0.5*rho*dv2).mean((1, 2))
+                    plane['emag_'+suffix] = (0.5*db2).mean((1, 2))
+                    plane['ek_em_'+suffix] = (
+                        plane['ekin_'+suffix]/plane['emag_'+suffix]
+                        if fluid == 'mhd' else np.full_like(z, np.nan))
+                plane['beta'] = (plane['mean_pgas']/plane['emag'] if fluid == 'mhd'
+                                 else np.full_like(z, np.nan))
+                assert set(profile) == set(plane), profile_path
+                for key, value in plane.items():
+                    atol = 1e-14
+                    # A nearly cancelling mean needs the float32 field scale, not
+                    # the scale of the mean, to bound snapshot quantization error.
+                    if key in ('vx', 'vy', 'vz', 'Bx', 'By', 'Bz'):
+                        source = ('vel'+key[-1] if key[0] == 'v' else
+                                  'bcc'+str('xyz'.index(key[-1])+1))
+                        if source in fields:
+                            atol = 2*np.finfo('f4').eps*np.max(abs(fields[source]))
+                    np.testing.assert_allclose(profile[key], value, rtol=1e-6,
+                                               atol=atol,
+                                               err_msg=f'{name}/{row}/profile/{key}')
+                for key in ('eth', 'ekin', 'emag', 'ekin_pl', 'emag_pl',
+                            'ekin_vol', 'emag_vol'):
+                    np.testing.assert_allclose(np.sum(profile[key]*profile['volume']),
+                                               hist[key][row], rtol=2e-11, atol=1e-14)
+                for key in ('vort_rms', 'vort_xy', 'vort_z'):
+                    np.testing.assert_allclose(np.mean(profile[key]**2),
+                                               hist[key][row]**2, rtol=2e-11, atol=1e-20)
                 for key, value in expected.items():
                     # Snapshots are float32, whereas histories retain float64 precision.
                     np.testing.assert_allclose(hist[key][row], value, rtol=3e-7,
