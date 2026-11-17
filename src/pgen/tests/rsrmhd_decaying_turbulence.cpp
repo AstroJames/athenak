@@ -436,8 +436,16 @@ void SRRMHDDecayingTurbulenceHistory(HistoryData *pdata, Mesh *pm) {
   const bool viscosity = pmhd->relativistic_viscosity_data.enabled;
 
   array_sum::GlobalSum total;
-  Kokkos::parallel_reduce("srr_turb_history", Kokkos::MDRangePolicy<DevExeSpace,
-      Kokkos::Rank<4>>({0,ks,js,is}, {nmb,ke+1,je+1,ie+1}),
+#if defined(KOKKOS_ENABLE_CUDA)
+  // Each reduction value holds 64 doubles. Bound the tile to one warp so
+  // diagnostic scratch storage fits within CUDA's per-block shared memory.
+  const auto history_policy = Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>>(
+      {0,ks,js,is}, {nmb,ke+1,je+1,ie+1}, {1,1,4,8});
+#else
+  const auto history_policy = Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>>(
+      {0,ks,js,is}, {nmb,ke+1,je+1,ie+1});
+#endif
+  Kokkos::parallel_reduce("srr_turb_history", history_policy,
   KOKKOS_LAMBDA(int m, int k, int j, int i, array_sum::GlobalSum &sum) {
     const Real idx1 = 1.0/size.d_view(m).dx1;
     const Real idx2 = 1.0/size.d_view(m).dx2;

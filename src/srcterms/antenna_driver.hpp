@@ -89,14 +89,16 @@ class AntennaDriver {
   void PackRestartModes(std::vector<Real> &values);
   void RestoreRestartModes(const std::vector<Real> &values);
 
- private:
+  // NVCC requires member functions containing extended CUDA lambdas to be public.
   TaskStatus InitializeReferenceState();
+  void SynthesizeCellCurrent();
+  void FinalizeCurrent();
+
+ private:
   void UpdateModeFrequencies();
   void ComputeModeSetHash();
   void InitializeModeState();
   void AdvanceModeState(Real dt);
-  void SynthesizeCellCurrent();
-  void FinalizeCurrent();
   TaskStatus FinishCurrentReductions();
   void CommitCurrentDiagnostics();
   void RebuildCurrentBlocking();

@@ -713,7 +713,9 @@ void SRRMHDViscousKHHistory(HistoryData *pdata, Mesh *pm) {
                  + (static_cast<Real>(i-is) + 0.5)*size.d_view(m).dx1;
     const Real y = size.d_view(m).x2min
                  + (static_cast<Real>(j-js) + 0.5)*size.d_view(m).dx2;
-    auto velocity = KOKKOS_LAMBDA(const int jj, const int ii, const int component) {
+    // A local lambda inherits the enclosing kernel's execution space. CUDA
+    // rejects a second extended KOKKOS_LAMBDA nested inside that kernel.
+    auto velocity = [&](const int jj, const int ii, const int component) {
       const Real u1 = w(m, IVX, k, jj, ii);
       const Real u2 = w(m, IVY, k, jj, ii);
       const Real u3 = w(m, IVZ, k, jj, ii);
