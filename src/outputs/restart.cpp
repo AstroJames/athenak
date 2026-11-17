@@ -97,16 +97,21 @@ void RestartOutput::LoadOutputData(Mesh *pm) {
   }
   if (pmhd != nullptr) {
     Kokkos::realloc(outarray_mhd, nmb, nmhd, nout3, nout2, nout1);
+    // Stage contiguous arrays before combining strided host subviews. A direct
+    // CUDA-to-host copy cannot scatter into the fluid/viscous variable slices.
+    auto restart_u = Kokkos::create_mirror_view_and_copy(HostMemSpace(), pmhd->u0);
     Kokkos::deep_copy(Kokkos::subview(outarray_mhd, std::make_pair(0,nmb),
                       std::make_pair(0,nmhd_state), Kokkos::ALL, Kokkos::ALL,
                       Kokkos::ALL),
-                      Kokkos::subview(pmhd->u0, std::make_pair(0,nmb), Kokkos::ALL,
+                      Kokkos::subview(restart_u, std::make_pair(0,nmb), Kokkos::ALL,
                       Kokkos::ALL, Kokkos::ALL, Kokkos::ALL));
     if (nvisc > 0) {
+      auto restart_visc = Kokkos::create_mirror_view_and_copy(
+          HostMemSpace(), pmhd->visc_u0);
       Kokkos::deep_copy(Kokkos::subview(outarray_mhd, std::make_pair(0,nmb),
                         std::make_pair(nmhd_state,nmhd), Kokkos::ALL, Kokkos::ALL,
                         Kokkos::ALL),
-                        Kokkos::subview(pmhd->visc_u0, std::make_pair(0,nmb),
+                        Kokkos::subview(restart_visc, std::make_pair(0,nmb),
                         Kokkos::ALL, Kokkos::ALL, Kokkos::ALL, Kokkos::ALL));
     }
     Kokkos::realloc(outfield.x1f, nmb, nout3, nout2, nout1+1);
@@ -140,15 +145,19 @@ void RestartOutput::LoadOutputData(Mesh *pm) {
   }
   if (pturb != nullptr) {
     Kokkos::realloc(outarray_force, nmb, nforce, nout3, nout2, nout1);
+    auto restart_force = Kokkos::create_mirror_view_and_copy(
+        HostMemSpace(), pturb->force);
+    auto restart_components = Kokkos::create_mirror_view_and_copy(
+        HostMemSpace(), pturb->force_component);
     Kokkos::deep_copy(Kokkos::subview(outarray_force, std::make_pair(0,nmb),
                       std::make_pair(0,3), Kokkos::ALL, Kokkos::ALL, Kokkos::ALL),
-                      Kokkos::subview(pturb->force, std::make_pair(0,nmb),
+                      Kokkos::subview(restart_force, std::make_pair(0,nmb),
                       Kokkos::ALL, Kokkos::ALL, Kokkos::ALL, Kokkos::ALL));
     for (int c=0; c<pturb->num_components; ++c) {
       Kokkos::deep_copy(Kokkos::subview(outarray_force, std::make_pair(0,nmb),
                         std::make_pair(3*(c+1),3*(c+2)), Kokkos::ALL, Kokkos::ALL,
                         Kokkos::ALL),
-                        Kokkos::subview(pturb->force_component, c,
+                        Kokkos::subview(restart_components, c,
                         std::make_pair(0,nmb), Kokkos::ALL, Kokkos::ALL,
                         Kokkos::ALL, Kokkos::ALL));
     }
