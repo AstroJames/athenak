@@ -79,6 +79,7 @@ add_executable(
 
         mhd/mhd.cpp
         mhd/mhd_corner_e.cpp
+        mhd/mhd_maxwell_edge.cpp
         mhd/mhd_ct.cpp
         mhd/mhd_ct_budget.cpp
         mhd/mhd_em_stage_audit.cpp

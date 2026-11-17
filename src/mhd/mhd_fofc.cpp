@@ -839,6 +839,9 @@ void MHD::FOFCResistive(Driver *pdriver, int stage) {
     });
   }
 
+  // CornerE runs after this task. Retain this stage's incident-cell flags so
+  // its Maxwell edge flux uses donor-cell states wherever face FOFC was used.
+  if (use_maxwell_edges) Kokkos::deep_copy(maxwell_fofc, fofc);
   Kokkos::deep_copy(fofc, false);
 }
 

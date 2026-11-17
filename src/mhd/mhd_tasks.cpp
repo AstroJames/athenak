@@ -659,6 +659,7 @@ TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
 //! of conserved variables
 
 TaskStatus MHD::Fluxes(Driver *pdrive, int stage) {
+  if (use_maxwell_edges) PrepareMaxwellEdgeData();
   if (ct_operator_audit) AuditCTOperators(pdrive, stage);
   if (ct_budget_llf) PrepareCTJumpBudget();
   // select which calculate_flux function to call based on rsolver_method

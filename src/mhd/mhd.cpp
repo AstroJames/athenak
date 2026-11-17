@@ -89,6 +89,17 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
   relativistic_viscosity_data.enabled =
       pin->GetOrAddBoolean("mhd", "relativistic_viscosity", false);
   use_electric_ct = pin->GetOrAddBoolean("mhd", "electric_ct", false);
+  const std::string resistive_edge =
+      pin->GetOrAddString("mhd", "resistive_edge", "gs07");
+  use_maxwell_edges = (resistive_edge == "maxwell");
+  if (resistive_edge != "gs07" && resistive_edge != "maxwell") {
+    std::cerr << "Unknown mhd/resistive_edge=" << resistive_edge << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+  if (use_maxwell_edges && (!is_resistive_rel || use_electric_ct)) {
+    std::cerr << "Maxwell edges require cell-centered-E resistive SRMHD" << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
   em_stage_audit=pin->GetOrAddBoolean("mhd","em_stage_audit",false);
   if (em_stage_audit) {
     if (!is_resistive_rel || use_electric_ct || !ppack->pmesh->three_d
@@ -649,6 +660,21 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     if (use_hcorr && rsolver_method != MHD_RSolver::hlld) {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
                 << std::endl << "h_correction requires rsolver=hlld" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+
+    // The Maxwell port has no coarse/fine or additional-EM-source construction.
+    // Reject unsupported paths rather than silently mixing edge operators.
+    if (use_maxwell_edges &&
+        (ppack->pmesh->multilevel || presist != nullptr || pbier != nullptr
+         || porb_u != nullptr || ct_operator_audit || ct_budget_llf
+         || (ppack->pmesh->multi_d && ppack->pmesh->mb_indcs.ng < 4)
+         || (recon_method != ReconstructionMethod::dc
+             && recon_method != ReconstructionMethod::plm
+             && recon_method != ReconstructionMethod::wenoz))) {
+      std::cerr << "Maxwell edges require a uniform grid, DC/PLM/WENO-Z, "
+                << "nghost>=4 in multiple dimensions, no additional EM sources, "
+                << "and no legacy GS07 operator/LLF audit" << std::endl;
       std::exit(EXIT_FAILURE);
     }
 
