@@ -31,3 +31,9 @@ Numerical and boundary validation comes first. Inspect sheet morphology,
 boundary contact, backflow and positivity before interpreting reconnection
 statistics. A smooth sheet or a missing interior null does not establish that
 reconnection has stopped.
+
+The next development step targets absorption on both upstream and downstream
+boundaries while retaining upstream replenishment. See the
+[absorbing-boundary plan](../../docs/reconnection_absorbing_boundaries.md).
+The current input remains the fixed-reservoir control until the new method passes
+wave-transmission and magnetic-island exit tests.
