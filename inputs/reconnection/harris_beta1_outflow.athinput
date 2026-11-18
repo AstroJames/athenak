@@ -3,7 +3,7 @@
 # x1 = inflow direction; x2 = exhaust direction. No sponge or custom BC override.
 # L=12, v_A=1.41421356: S=L*v_A/eta=1e6; nu=eta gives Pm=1.
 # a0/dx=12.8 at 3072^2. Full-box Alfven time t_A=8.4852813884771408.
-# Endpoint 30 t_A; state, Jz, history and X/O cadence 0.1 t_A (~301 frames).
+# Endpoint 20 t_A; state, Jz, history and X/O cadence 0.1 t_A (~201 frames).
 # RK3 deliberately matches the legacy Newtonian explicit-diffusion comparison.
 # First control: override only mesh/ix2_bc=diode mesh/ox2_bc=diode.
 # Next: equilibrium upstream + diode exhaust via problem/t_switch=0, bc_mode=3,
@@ -41,7 +41,7 @@ evolution = dynamic
 integrator = rk3
 cfl_number = 0.4
 nlim = -1
-tlim = 254.55844165431421
+tlim = 169.70562776954282
 ndiag = 1000
 
 <mhd>
