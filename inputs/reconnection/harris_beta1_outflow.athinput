@@ -1,0 +1,87 @@
+# Build: cmake -DPROBLEM=current_sheet_2zone ...
+# Baseline for X-point wandering/boundary trapping, matched to recovered beta1 data.
+# x1 = inflow direction; x2 = exhaust direction. No sponge or custom BC override.
+# v_A=sqrt(2), L_half=6, eta=nu=8.485e-6: S_half=Re_half~1e6, Pm=1.
+# a0/dx=12.8 at 3072^2. Full-box perpendicular fast crossing time=6.26680.
+# RK3 deliberately matches the legacy Newtonian explicit-diffusion comparison.
+# First control: override only mesh/ix2_bc=diode mesh/ox2_bc=diode.
+# Next: equilibrium upstream + diode exhaust via problem/t_switch=0, bc_mode=3,
+# with mesh/ix1_bc=diode mesh/ox1_bc=diode and the same physical x2 flags.
+# Do not interpret a perfectly centred X point alone as evidence of improved BCs.
+
+<job>
+basename = harris_beta1_outflow
+
+<mesh>
+nghost = 4
+nx1 = 3072
+x1min = -6.0
+x1max = 6.0
+ix1_bc = outflow
+ox1_bc = outflow
+nx2 = 3072
+x2min = -6.0
+x2max = 6.0
+ix2_bc = outflow
+ox2_bc = outflow
+nx3 = 1
+x3min = -0.5
+x3max = 0.5
+ix3_bc = periodic
+ox3_bc = periodic
+
+<meshblock>
+nx1 = 64
+nx2 = 64
+nx3 = 1
+
+<time>
+evolution = dynamic
+integrator = rk3
+cfl_number = 0.4
+nlim = -1
+tlim = 250.672
+ndiag = 100
+
+<mhd>
+eos = ideal
+gamma = 1.6666666666666667
+reconstruct = wenoz
+rsolver = hlld
+fofc = true
+# Keep the historical single-pass fallback for the initial matched comparison.
+fofc_max_iterations = 1
+resistivity = ohmic
+ohmic_resistivity = 8.485e-6
+viscosity = 8.485e-6
+
+<problem>
+iprob = 3
+b0 = 1.41421356
+a0 = 0.05
+bg = 0.0
+p0 = 1.0
+epsp = 0.25
+t_switch = -1.0
+bc_mode = 3
+
+<output1>
+file_type = hst
+data_format = %24.16e
+dt = 0.062668
+
+<output2>
+file_type = bin
+variable = mhd_w_bcc
+id = state
+dt = 3.13340
+
+<output3>
+file_type = bin
+variable = mhd_jz
+id = jz
+dt = 0.626680
+
+<output4>
+file_type = rst
+dt = 31.3340
