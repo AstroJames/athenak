@@ -57,6 +57,10 @@ ohmic_resistivity = 1.697056272e-05
 viscosity = 1.697056272e-05
 
 <problem>
+# .user.hst: X-point rate magnitudes (mean/population std/max), counts and validity.
+# .xpoints.csv / .opoints.csv: all resolved null coordinates at history cadence.
+# No isolated X: rate statistics are NaN, valid_X=0; never interpreted as shutdown.
+user_hist = true
 iprob = 3
 b0 = 1.41421356
 a0 = 0.05

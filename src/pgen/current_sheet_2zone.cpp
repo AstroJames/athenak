@@ -24,6 +24,16 @@
 #include <sstream>    // stringstream
 #include <string>     // c_str()
 #include <limits>
+#include <fstream>
+#include <array>
+#include <stdexcept>
+#include <iomanip>
+#include <vector>
+#include "outputs/outputs.hpp"
+#include "utils/reconnection_null.hpp"
+#if MPI_PARALLEL_ENABLED
+#include <mpi.h>
+#endif
 // Athena++ headers
 #include "athena.hpp"
 #include "parameter_input.hpp"
@@ -48,6 +58,12 @@ CurrentSheet2ZoneBCData cs2_bc = {0, 3, 0.0, 1.0, 0.0, 1.0, -1.0};
 bool cs2_bc_switch_logged = false;
 
 void CurrentSheet2ZoneBoundary(Mesh *pm);
+void ReconnectionHistory(HistoryData *data, Mesh *pm);
+Real recon_eta, recon_norm;
+std::string &ReconnectionFile() {
+  static std::string filename;
+  return filename;
+}
 
 } // namespace
 
@@ -80,6 +96,19 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     user_bcs_func = CurrentSheet2ZoneBoundary;
   }
 
+  if (user_hist) {
+    if (iprob != 3 || !pmy_mesh_->two_d || pmy_mesh_->multilevel) {
+      throw std::runtime_error("Reconnection history requires uniform 2D iprob=3");
+    }
+    recon_eta = pin->GetReal("mhd", "ohmic_resistivity");
+    const Real gamma = pmy_mesh_->pmb_pack->pmhd->peos->eos_data.gamma;
+    recon_norm = bb0*bb0/std::sqrt(std::pow(p0, 1.0/gamma));
+    if (!(recon_eta >= 0 && recon_norm > 0)) {
+      throw std::runtime_error("Invalid reconnection rate normalization");
+    }
+    ReconnectionFile() = pin->GetString("job", "basename") + ".xpoints.csv";
+    user_hist_func = ReconnectionHistory;
+  }
   if (restart) return;
 
   Real x1size = pmy_mesh_->mesh_size.x1max - pmy_mesh_->mesh_size.x1min;
@@ -417,3 +446,121 @@ void CurrentSheet2ZoneBoundary(Mesh *pm) {
 }
 
 } // namespace
+
+
+
+namespace {
+// Diagnostic only: no changes to evolved fields. Host-side null search at
+// history cadence.
+void ReconnectionHistory(HistoryData *data, Mesh *pm) {
+  auto *pack = pm->pmb_pack;
+  auto bx = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pack->pmhd->b0.x1f);
+  auto by = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pack->pmhd->b0.x2f);
+  auto &ind = pm->mb_indcs;
+  std::vector<double> local;
+  for (int m = 0; m < pack->nmb_thispack; ++m) {
+    auto &s = pack->pmb->mb_size.h_view(m);
+    for (int j = ind.js; j <= ind.je; ++j)
+      for (int i = ind.is; i <= ind.ie; ++i) {
+        double fx[4], fy[4], current[4];
+        for (int v = 0; v < 2; ++v)
+          for (int u = 0; u < 2; ++u) {
+            int a = i + u, b = j + v, n = u + 2 * v;
+            fx[n] = 0.5 * (bx(m, ind.ks, b, a) + bx(m, ind.ks, b - 1, a));
+            fy[n] = 0.5 * (by(m, ind.ks, b, a) + by(m, ind.ks, b, a - 1));
+            // Same staggered curl as diffusion/current_density.hpp.
+            current[n] = (by(m, ind.ks, b, a) - by(m, ind.ks, b, a - 1)) / s.dx1 -
+                         (bx(m, ind.ks, b, a) - bx(m, ind.ks, b - 1, a)) / s.dx2;
+          }
+        // A bilinear interpolant cannot vanish outside its corner value range.
+        if (*std::min_element(fx, fx + 4) > 0 || *std::max_element(fx, fx + 4) < 0 ||
+            *std::min_element(fy, fy + 4) > 0 || *std::max_element(fy, fy + 4) < 0)
+          continue;
+        for (auto z : reconnection::Nulls(fx, fy, s.dx1, s.dx2)) {
+          double x = s.x1min + (i - ind.is + z.u) * s.dx1;
+          double y = s.x2min + (j - ind.js + z.v) * s.dx2;
+          // Physical boundaries are not interior topological saddles.
+          if (x <= pm->mesh_size.x1min || x >= pm->mesh_size.x1max ||
+              y <= pm->mesh_size.x2min || y >= pm->mesh_size.x2max)
+            continue;
+          double rate =
+              recon_eta * reconnection::Bilinear(current).Eval(z.u, z.v) / recon_norm;
+          double distance = std::min({x - pm->mesh_size.x1min, pm->mesh_size.x1max - x,
+                                      y - pm->mesh_size.x2min, pm->mesh_size.x2max - y});
+          local.insert(local.end(), {x, y, rate, distance, static_cast<double>(z.type)});
+        }
+      }
+  }
+  std::vector<double> all;
+#if MPI_PARALLEL_ENABLED
+  int send_count = static_cast<int>(local.size());
+  std::vector<int> counts(global_variable::nranks), offsets(global_variable::nranks);
+  MPI_Gather(&send_count, 1, MPI_INT, counts.data(), 1, MPI_INT, 0, MPI_COMM_WORLD);
+  if (global_variable::my_rank == 0) {
+    int total = 0;
+    for (int r = 0; r < global_variable::nranks; ++r) {
+      offsets[r] = total;
+      total += counts[r];
+    }
+    all.resize(total);
+  }
+  MPI_Gatherv(local.data(), send_count, MPI_DOUBLE, all.data(), counts.data(),
+              offsets.data(), MPI_DOUBLE, 0, MPI_COMM_WORLD);
+#else
+  all = local;
+#endif
+  data->nhist = 7;
+  const char *labels[] = {"n_X",     "R_X_mean", "R_X_std", "R_X_max",
+                          "valid_X", "n_X_edge", "n_O"};
+  for (int n = 0; n < 7; ++n) {
+    data->label[n] = labels[n];
+    data->hdata[n] = 0;
+  }
+  // The existing history writer MPI_SUMs: only rank zero contributes global
+  // statistics.
+  if (global_variable::my_rank != 0) return;
+  std::vector<std::array<double, 4> > points, opoints;
+  for (size_t n = 0; n < all.size(); n += 5) {
+    auto &selected = all[n + 4] < 0 ? points : opoints;
+    selected.push_back({all[n], all[n + 1], all[n + 2], all[n + 3]});
+  }
+  std::sort(opoints.begin(), opoints.end());
+  data->hdata[6] = opoints.size();
+  std::string ofile = ReconnectionFile().substr(0, ReconnectionFile().size() - 12) + ".opoints.csv";
+  bool oheader = !std::ifstream(ofile).good();
+  std::ofstream oout(ofile, std::ios::app);
+  if (!oout) throw std::runtime_error("Cannot write O-point catalogue: " + ofile);
+  oout << std::setprecision(17);
+  if (oheader) oout << "time,cycle,n_O,x_O,y_O,distance_boundary\n";
+  if (opoints.empty()) oout << pm->time << ',' << pm->ncycle << ",0,nan,nan,nan\n";
+  for (auto p : opoints)
+    oout << pm->time << ',' << pm->ncycle << ',' << opoints.size() << ',' << p[0] << ','
+         << p[1] << ',' << p[3] << '\n';
+  std::sort(points.begin(), points.end());  // Deterministic across MPI decompositions.
+  double mean = 0, m2 = 0, maximum = 0, count = 0, near = 0;
+  for (auto p : points) {
+    double rate = std::abs(p[2]), delta = rate - mean;
+    count += 1;
+    mean += delta / count;
+    m2 += delta * (rate - mean);
+    maximum = std::max(maximum, rate);
+    if (p[3] <= 2 * std::max(pm->mesh_size.dx1, pm->mesh_size.dx2)) near += 1;
+  }
+  double missing = std::numeric_limits<double>::quiet_NaN();
+  data->hdata[0] = count;
+  data->hdata[1] = count > 0 ? mean : missing;
+  data->hdata[2] = count > 0 ? std::sqrt(std::max(0.0, m2 / count)) : missing;
+  data->hdata[3] = count > 0 ? maximum : missing;
+  data->hdata[4] = count > 0 ? 1 : 0;
+  data->hdata[5] = near;
+  bool header = !std::ifstream(ReconnectionFile()).good();
+  std::ofstream out(ReconnectionFile(), std::ios::app);
+  if (!out) throw std::runtime_error("Cannot write X-point catalogue: " + ReconnectionFile());
+  out << std::setprecision(17);
+  if (header) out << "time,cycle,n_X,x_X,y_X,rate_signed,distance_boundary\n";
+  if (points.empty()) out << pm->time << ',' << pm->ncycle << ",0,nan,nan,nan,nan\n";
+  for (auto p : points)
+    out << pm->time << ',' << pm->ncycle << ',' << points.size() << ',' << p[0] << ','
+        << p[1] << ',' << p[2] << ',' << p[3] << '\n';
+}
+}  // namespace
