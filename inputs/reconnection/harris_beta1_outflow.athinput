@@ -1,8 +1,9 @@
 # Build: cmake -DPROBLEM=current_sheet_2zone ...
-# Baseline for X-point wandering/boundary trapping, matched to recovered beta1 data.
+# Baseline for X-point wandering/boundary trapping; full-box S=1e6, Pm=1.
 # x1 = inflow direction; x2 = exhaust direction. No sponge or custom BC override.
-# v_A=sqrt(2), L_half=6, eta=nu=8.485e-6: S_half=Re_half~1e6, Pm=1.
-# a0/dx=12.8 at 3072^2. Full-box perpendicular fast crossing time=6.26680.
+# L=12, v_A=1.41421356: S=L*v_A/eta=1e6; nu=eta gives Pm=1.
+# a0/dx=12.8 at 3072^2. Full-box Alfven time t_A=8.4852813884771408.
+# Endpoint 30 t_A; state and Jz cadence 0.05 t_A (~601 frames).
 # RK3 deliberately matches the legacy Newtonian explicit-diffusion comparison.
 # First control: override only mesh/ix2_bc=diode mesh/ox2_bc=diode.
 # Next: equilibrium upstream + diode exhaust via problem/t_switch=0, bc_mode=3,
@@ -40,7 +41,7 @@ evolution = dynamic
 integrator = rk3
 cfl_number = 0.4
 nlim = -1
-tlim = 250.672
+tlim = 254.55844165431421
 ndiag = 100
 
 <mhd>
@@ -52,8 +53,8 @@ fofc = true
 # Keep the historical single-pass fallback for the initial matched comparison.
 fofc_max_iterations = 1
 resistivity = ohmic
-ohmic_resistivity = 8.485e-6
-viscosity = 8.485e-6
+ohmic_resistivity = 1.697056272e-05
+viscosity = 1.697056272e-05
 
 <problem>
 iprob = 3
@@ -68,20 +69,20 @@ bc_mode = 3
 <output1>
 file_type = hst
 data_format = %24.16e
-dt = 0.062668
+dt = 0.084852813884771408
 
 <output2>
 file_type = bin
 variable = mhd_w_bcc
 id = state
-dt = 3.13340
+dt = 0.42426406942385708
 
 <output3>
 file_type = bin
 variable = mhd_jz
 id = jz
-dt = 0.626680
+dt = 0.42426406942385708
 
 <output4>
 file_type = rst
-dt = 31.3340
+dt = 16.970562776954282
