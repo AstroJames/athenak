@@ -85,7 +85,6 @@ The read_*(...) functions return a filedata dictionary-like object with
 
 import numpy as np
 import struct
-import h5py
 import os
 
 
@@ -210,12 +209,12 @@ def read_binary(filename):
             np.array(struct.unpack("=6" + locfmt, fp.read(6 * locsizebytes)))
         )
 
-        data = np.array(
-            struct.unpack(
-                f"={nx1_out*nx2_out*nx3_out*n_vars}" + varfmt,
-                fp.read(varsizebytes * nx1_out * nx2_out * nx3_out * n_vars),
-            )
-        )
+        # Avoid creating millions of Python float objects for full 2D/3D snapshots.
+        count = nx1_out * nx2_out * nx3_out * n_vars
+        payload = fp.read(varsizebytes * count)
+        if len(payload) != varsizebytes * count:
+            raise EOFError("Incomplete binary snapshot payload")
+        data = np.frombuffer(payload, dtype="=" + varfmt, count=count).astype(float)
         data = data.reshape(nvars, nx3_out, nx2_out, nx1_out)
         for vari, var in enumerate(var_list):
             mb_data[var].append(data[vari])
@@ -536,6 +535,8 @@ def write_athdf(filename, fdata, varsize_bytes=4, locsize_bytes=8):
         dataset_nvars.append(len(vars_only_b))
 
     # Set Attributes
+    import h5py  # Only HDF5 conversion requires this optional dependency.
+
     hfp = h5py.File(filename, "w")
     hfp.attrs["Header"] = fdata["header"]
     hfp.attrs["Time"] = fdata["time"]
