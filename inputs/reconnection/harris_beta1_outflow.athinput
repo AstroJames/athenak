@@ -5,9 +5,8 @@
 # a0/dx=12.8 at 3072^2. Full-box Alfven time t_A=8.4852813884771408.
 # Endpoint 20 t_A; state, Jz, history and X/O cadence 0.1 t_A (~201 frames).
 # RK3 deliberately matches the legacy Newtonian explicit-diffusion comparison.
-# First control: override only mesh/ix2_bc=diode mesh/ox2_bc=diode.
-# Next: equilibrium upstream + diode exhaust via problem/t_switch=0, bc_mode=3,
-# with mesh/ix1_bc=diode mesh/ox1_bc=diode and the same physical x2 flags.
+# Historical all-outflow control. New campaigns use harris_beta1_upstream.athinput
+# to keep upstream restoration enabled while varying only the downstream BC.
 # Do not interpret a perfectly centred X point alone as evidence of improved BCs.
 
 <job>

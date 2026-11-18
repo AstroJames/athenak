@@ -14,7 +14,8 @@
 // bc_mode controls which BC type is applied after t_switch:
 //   bc_mode=1 : all-diode  (x1 diode, x2 diode)
 //   bc_mode=2 : all-IC     (x1 IC-matching, x2 IC-matching)
-//   bc_mode=3 : mixed      (x1 IC-matching, x2 diode)  [default]
+//   bc_mode=3 : mixed      (x1 IC-matching, x2 diode)  [legacy default]
+//   bc_mode=4 : upstream   (x1 IC-matching, x2 native mesh boundary flags)
 
 // C/C++ headers
 #include <algorithm>  // min, max
@@ -50,7 +51,7 @@ namespace {
 
 struct CurrentSheet2ZoneBCData {
   int iprob;
-  int bc_mode;  // 1=all-diode, 2=all-IC, 3=mixed(IC x1, diode x2)
+  int bc_mode;  // 1=all-diode, 2=all-IC, 3=mixed, 4=IC x1/native x2
   Real b0, a0, bg, p0, t_switch;
 };
 
@@ -85,9 +86,11 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   Real epsp = pin->GetOrAddReal("problem", "epsp", 0.0);
   Real t_switch = pin->GetOrAddReal("problem", "t_switch", -1.0);
   int bc_mode = pin->GetOrAddInteger("problem", "bc_mode", 3);
+  if (iprob == 3 && (bc_mode < 1 || bc_mode > 4)) {
+    throw std::runtime_error("current_sheet_2zone requires bc_mode in [1,4]");
+  }
 
-  // For iprob==3, use a user BC callback that switches from periodic behavior to
-  // the chosen BC mode at t_switch.
+  // For iprob==3, override the native mesh BCs with the chosen mode at t_switch.
   cs2_bc = {iprob, bc_mode, bb0, a0, bg, p0, t_switch};
   if (iprob == 3) {
     // Force user BC execution even when mesh faces are physical (e.g., diode/outflow),
@@ -225,7 +228,9 @@ void CurrentSheet2ZoneBoundary(Mesh *pm) {
   if (!cs2_bc_switch_logged && cs2_bc.t_switch >= 0.0 && pm->time >= cs2_bc.t_switch) {
     if (global_variable::my_rank == 0) {
       const char* mode_str = (cs2_bc.bc_mode == 1) ? "all-diode" :
-                             (cs2_bc.bc_mode == 2) ? "all-IC" : "IC-x1/diode-x2";
+                             (cs2_bc.bc_mode == 2) ? "all-IC" :
+                             (cs2_bc.bc_mode == 3) ? "IC-x1/diode-x2" :
+                                                           "IC-x1/native-x2";
       std::cout << "### INFO in current_sheet_2zone.cpp"
                 << ": switching BCs (" << mode_str << ") at t="
                 << pm->time << " (t_switch=" << cs2_bc.t_switch << ")" << std::endl;
@@ -258,7 +263,7 @@ void CurrentSheet2ZoneBoundary(Mesh *pm) {
 
   // ── x1 boundaries ───────────────────────────────────────────────────────────
   // bc_mode 1: diode (outflow copy + clip inward momentum)
-  // bc_mode 2 or 3: IC-matching (fill with analytical equilibrium)
+  // bc_mode 2, 3 or 4: IC-matching (fill with analytical equilibrium)
   par_for("current_sheet_2zone_bc_x1", DevExeSpace(), 0,(nmb-1),0,(n3-1),0,(n2-1),
   KOKKOS_LAMBDA(int m, int k, int j) {
     int nx1 = indcs.nx1;
@@ -285,7 +290,7 @@ void CurrentSheet2ZoneBoundary(Mesh *pm) {
           b0.x3f(m,k,j,is-i-1) = b0.x3f(m,k,j,is);
           if (k == n3-1) {b0.x3f(m,k+1,j,is-i-1) = b0.x3f(m,k+1,j,is);}
         } else {
-          // IC-matching: fill with analytical equilibrium (bc_mode 2 or 3)
+          // IC-matching: fill with analytical equilibrium
           Real x1v = CellCenterX(-1-i, nx1, x1min, x1max);
           Real p_eq = 0.5*SQR(b0_amp)/SQR(cosh(x1v/a0)) + p0;
           Real d_eq = pow(p_eq, inv_gamma);
@@ -326,7 +331,7 @@ void CurrentSheet2ZoneBoundary(Mesh *pm) {
           b0.x3f(m,k,j,ie+i+1) = b0.x3f(m,k,j,ie);
           if (k == n3-1) {b0.x3f(m,k+1,j,ie+i+1) = b0.x3f(m,k+1,j,ie);}
         } else {
-          // IC-matching: fill with analytical equilibrium (bc_mode 2 or 3)
+          // IC-matching: fill with analytical equilibrium
           Real x1v = CellCenterX(ie-is+1+i, nx1, x1min, x1max);
           Real p_eq = 0.5*SQR(b0_amp)/SQR(cosh(x1v/a0)) + p0;
           Real d_eq = pow(p_eq, inv_gamma);
@@ -347,6 +352,12 @@ void CurrentSheet2ZoneBoundary(Mesh *pm) {
       }
     }
   });
+
+  // Mode 4 restores only the upstream reservoir. ApplyPhysicalBCs has already
+  // filled x2 ghosts using the native mesh flags. Leave those exhaust values
+  // intact so downstream controls do not change the upstream prescription.
+  // The x1 fill above also sets the shared corner ghosts to the reservoir.
+  if (bc_mode == 4) return;
 
   // ── x2 boundaries ───────────────────────────────────────────────────────────
   // bc_mode 1 or 3: diode (outflow copy + clip inward y-momentum)

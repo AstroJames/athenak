@@ -1,0 +1,94 @@
+# Build: cmake -DPROBLEM=current_sheet_2zone ...
+# Default reconnection baseline: restored upstream x1, native outflow exhaust x2.
+# At every BC update from t=0, x1 ghosts are reset to the Harris equilibrium:
+# rho=p_eq^(1/gamma), p=p_eq, By=B0*tanh(x/a0), Bz=Bg, velocity=0.
+# Only ghost cells are restored; the normal magnetic boundary face remains CT-evolved.
+# Native x1 outflow fills are overwritten by bc_mode=4. No sponge is applied.
+# Downstream control: override only mesh/ix2_bc=diode mesh/ox2_bc=diode.
+# Mode 4 leaves the native exhaust prescription intact (unlike legacy mode 3).
+# L=12, v_A=1.41421356: S=L*v_A/eta=1e6; nu=eta gives Pm=1.
+# a0/dx=12.8 at 3072^2. Full-box Alfven time t_A=8.4852813884771408.
+# Endpoint 20 t_A; state, Jz, history and X/O cadence 0.1 t_A (~201 frames).
+# Start fresh for a reservoir present from t=0; do not reuse the all-outflow state.
+# Do not interpret a perfectly centred X point alone as evidence of improved BCs.
+
+<job>
+basename = harris_beta1_upstream
+
+<mesh>
+nghost = 4
+nx1 = 3072
+x1min = -6.0
+x1max = 6.0
+ix1_bc = outflow
+ox1_bc = outflow
+nx2 = 3072
+x2min = -6.0
+x2max = 6.0
+ix2_bc = outflow
+ox2_bc = outflow
+nx3 = 1
+x3min = -0.5
+x3max = 0.5
+ix3_bc = periodic
+ox3_bc = periodic
+
+<meshblock>
+nx1 = 64
+nx2 = 64
+nx3 = 1
+
+<time>
+evolution = dynamic
+integrator = rk3
+cfl_number = 0.4
+nlim = -1
+tlim = 169.70562776954282
+ndiag = 1000
+
+<mhd>
+eos = ideal
+gamma = 1.6666666666666667
+reconstruct = wenoz
+rsolver = hlld
+fofc = true
+# Keep the historical single-pass fallback for the initial matched comparison.
+fofc_max_iterations = 1
+resistivity = ohmic
+ohmic_resistivity = 1.697056272e-05
+viscosity = 1.697056272e-05
+
+<problem>
+# .user.hst: X-point rate magnitudes (mean/population std/max), counts and validity.
+# .xpoints.csv / .opoints.csv: all resolved null coordinates at history cadence.
+# No isolated X: rate statistics are NaN, valid_X=0; never interpreted as shutdown.
+user_hist = true
+iprob = 3
+b0 = 1.41421356
+a0 = 0.05
+bg = 0.0
+p0 = 1.0
+epsp = 0.25
+t_switch = 0.0
+bc_mode = 4
+
+<output1>
+file_type = hst
+data_format = %24.16e
+dt = 0.84852813884771416
+
+<output2>
+file_type = bin
+variable = mhd_w_bcc
+id = state
+dt = 0.84852813884771416
+
+<output3>
+file_type = bin
+variable = mhd_jz
+id = jz
+dt = 0.84852813884771416
+
+<output4>
+file_type = rst
+dt = 42.426406942385704
