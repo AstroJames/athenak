@@ -76,6 +76,7 @@ add_executable(
         mesh/meshblock_tree.cpp
         mesh/mesh_refinement.cpp
 
+        mhd/characteristic_boundary.cpp
         mhd/mhd.cpp
         mhd/mhd_corner_e.cpp
         mhd/mhd_ct.cpp

@@ -37,6 +37,8 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     coarse_u0("ccons",1,1,1,1,1),
     coarse_w0("cprim",1,1,1,1,1),
     coarse_b0("cB_fc",1,1,1,1),
+    characteristic_counts("characteristic_counts",2),
+    characteristic_transport("characteristic_transport",2,5),
     u1("cons1",1,1,1,1,1),
     b1("B_fc1",1,1,1,1),
     uflx("uflx",1,1,1,1,1),
@@ -429,6 +431,13 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
 // destructor
 
 MHD::~MHD() {
+  if (characteristic_bc.Active()) {
+    auto counts = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(),
+                                                     characteristic_counts);
+    std::cout << "Characteristic BC: projection_fallbacks=" << counts(0)
+              << " fofc_faces=" << counts(1) << std::endl;
+  }
+
   delete peos;
   delete pbval_u;
   delete pbval_b;

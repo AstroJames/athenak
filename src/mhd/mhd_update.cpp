@@ -42,6 +42,37 @@ TaskStatus MHD::RKUpdate(Driver *pdriver, int stage) {
   auto flx3 = uflx.x3f;
   auto &mbsize = pmy_pack->pmb->mb_size;
 
+  if (characteristic_bc.audit_fluxes) {
+    // Use the SAME RK recurrence as the conserved update, including its saved
+    // start-of-step register. Sum the final fluxes AFTER diffusion and FOFC.
+    // Positive transport is outward. These counters measure this invocation;
+    // they are deliberately reset on restart (not physical checkpoint state).
+    const auto transport = characteristic_transport;
+    const auto flags = pmy_pack->pmb->mb_bcs.d_view;
+    const auto size = pmy_pack->pmb->mb_size.d_view;
+    const int nm = pmy_pack->nmb_thispack;
+    par_for("characteristic_transport",DevExeSpace(),0,4,KOKKOS_LAMBDA(int n) {
+      if (stage == 1) transport(1,n) = transport(0,n);
+      Real flux = 0;
+      for (int m=0; m<nm; ++m) {
+        const Real area1 = multi_d ? size(m).dx2 : 1;
+        for (int j=js; j<=je; ++j) {
+          if (flags(m,0) != BoundaryFlag::block && flags(m,0) != BoundaryFlag::periodic)
+            flux -= area1*flx1(m,n,ks,j,is);
+          if (flags(m,1) != BoundaryFlag::block && flags(m,1) != BoundaryFlag::periodic)
+            flux += area1*flx1(m,n,ks,j,ie+1);
+        }
+        if (multi_d) for (int i=is; i<=ie; ++i) {
+          if (flags(m,2) != BoundaryFlag::block && flags(m,2) != BoundaryFlag::periodic)
+            flux -= size(m).dx1*flx2(m,n,ks,js,i);
+          if (flags(m,3) != BoundaryFlag::block && flags(m,3) != BoundaryFlag::periodic)
+            flux += size(m).dx1*flx2(m,n,ks,je+1,i);
+        }
+      }
+      transport(0,n) = gam0*transport(0,n)+gam1*transport(1,n)+beta_dt*flux;
+    });
+  }
+
   // hierarchical parallel loop that updates conserved variables to intermediate step
   // using weights and fractional time step appropriate to stages of time-integrator used
   // Vector inner loop used for good performance on cpus

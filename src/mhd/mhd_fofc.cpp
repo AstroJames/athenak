@@ -34,6 +34,10 @@ namespace mhd {
 //! triggered (without estimating updated conserved variables).
 
 void MHD::FOFC(Driver *pdriver, int stage) {
+  const auto cbc = characteristic_bc;
+  const auto cbcounts = characteristic_counts;
+  const auto mb_bcs = pmy_pack->pmb->mb_bcs.d_view;
+  const bool cbactive = characteristic_bc.Active();
   auto &indcs = pmy_pack->pmesh->mb_indcs;
   int is = indcs.is, ie = indcs.ie, nx1 = indcs.nx1;
   int js = indcs.js, je = indcs.je, nx2 = indcs.nx2;
@@ -205,6 +209,14 @@ void MHD::FOFC(Driver *pdriver, int stage) {
           } else if (is_sr) {
             SingleStateLLF_SRMHD(wim1, wi, bxi, eos, flux);
           } else {
+            if (cbactive) {
+              const int face = i == is ? 0 : (i == ie+1 ? 1 : -1);
+              if (face >= 0 && cbc.enabled[face] &&
+                  mb_bcs(m,face) == BoundaryFlag::outflow) {
+                mhd_boundary::ApplyPair(cbc,face,bxi,eos.gamma,wim1,wi,cbcounts);
+                Kokkos::atomic_increment(&cbcounts(1));
+              }
+            }
             SingleStateLLF_MHD(wim1, wi, bxi, eos, flux);
           }
 
@@ -258,6 +270,14 @@ void MHD::FOFC(Driver *pdriver, int stage) {
           } else if (is_sr) {
             SingleStateLLF_SRMHD(wjm1, wj, bxi, eos, flux);
           } else {
+            if (cbactive) {
+              const int face = j == js ? 2 : (j == je+1 ? 3 : -1);
+              if (face >= 0 && cbc.enabled[face] &&
+                  mb_bcs(m,face) == BoundaryFlag::outflow) {
+                mhd_boundary::ApplyPair(cbc,face,bxi,eos.gamma,wjm1,wj,cbcounts);
+                Kokkos::atomic_increment(&cbcounts(1));
+              }
+            }
             SingleStateLLF_MHD(wjm1, wj, bxi, eos, flux);
           }
 
@@ -382,6 +402,14 @@ void MHD::FOFC(Driver *pdriver, int stage) {
           } else if (is_sr) {
             SingleStateLLF_SRMHD(wi, wip1, bxi, eos, flux);
           } else {
+            if (cbactive) {
+              const int face = i+1 == is ? 0 : (i+1 == ie+1 ? 1 : -1);
+              if (face >= 0 && cbc.enabled[face] &&
+                  mb_bcs(m,face) == BoundaryFlag::outflow) {
+                mhd_boundary::ApplyPair(cbc,face,bxi,eos.gamma,wi,wip1,cbcounts);
+                Kokkos::atomic_increment(&cbcounts(1));
+              }
+            }
             SingleStateLLF_MHD(wi, wip1, bxi, eos, flux);
           }
 
@@ -435,6 +463,14 @@ void MHD::FOFC(Driver *pdriver, int stage) {
           } else if (is_sr) {
             SingleStateLLF_SRMHD(wj, wjp1, bxi, eos, flux);
           } else {
+            if (cbactive) {
+              const int face = j+1 == js ? 2 : (j+1 == je+1 ? 3 : -1);
+              if (face >= 0 && cbc.enabled[face] &&
+                  mb_bcs(m,face) == BoundaryFlag::outflow) {
+                mhd_boundary::ApplyPair(cbc,face,bxi,eos.gamma,wj,wjp1,cbcounts);
+                Kokkos::atomic_increment(&cbcounts(1));
+              }
+            }
             SingleStateLLF_MHD(wj, wjp1, bxi, eos, flux);
           }
 

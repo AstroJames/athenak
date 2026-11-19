@@ -16,6 +16,7 @@
 #include "parameter_input.hpp"
 #include "tasklist/task_list.hpp"
 #include "bvals/bvals.hpp"
+#include "mhd/characteristic_boundary.hpp"
 
 // forward declarations
 class EquationOfState;
@@ -113,6 +114,12 @@ class MHD {
   MeshBoundaryValuesCC *pbval_u;
   MeshBoundaryValuesFC *pbval_b;
   MHDBoundaryFnPtr MHDBoundaryFunc[6];
+
+  mhd_boundary::BoundaryConfig characteristic_bc;
+  DvceArray1D<int> characteristic_counts;
+  DvceArray2D<Real> characteristic_transport;  // RK current/start, five conserved vars
+  void ValidateCharacteristicBCs();
+  void CharacteristicGhosts();
 
   // Orbital advection and shearing box BCs
   OrbitalAdvectionCC *porb_u = nullptr;

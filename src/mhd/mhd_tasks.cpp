@@ -500,6 +500,7 @@ TaskStatus MHD::ApplyPhysicalBCs(Driver *pdrive, int stage) {
   if (run_user_bcs && pgen->user_bcs_func != nullptr) {
     (pgen->user_bcs_func)(pmy_pack->pmesh);
   }
+  if (characteristic_bc.Active()) CharacteristicGhosts();
 
   return TaskStatus::complete;
 }

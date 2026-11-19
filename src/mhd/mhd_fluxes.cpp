@@ -49,6 +49,10 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
   int &nmhd_ = nmhd;
   int nvars = nmhd + nscalars;
   int nmb1 = pmy_pack->nmb_thispack - 1;
+  const auto cbc = characteristic_bc;
+  const auto cbcounts = characteristic_counts;
+  const auto mb_bcs = pmy_pack->pmb->mb_bcs.d_view;
+  const bool cbactive = characteristic_bc.Active();
   const auto recon_method_ = recon_method;
   const Real teno_cutoff_ = teno_cutoff;
   bool extrema = false;
@@ -182,6 +186,18 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
     }
     // Sync all threads in the team so that scratch memory is consistent
     member.team_barrier();
+
+    if (cbactive) {
+      par_for_inner(member, is, ie+1, [&](const int i) {
+        const int face = i == is ? 0 : (i == ie+1 ? 1 : -1);
+        if (face >= 0 && cbc.enabled[face] &&
+            mb_bcs(m,face) == BoundaryFlag::outflow) {
+          mhd_boundary::ApplyReconstructed(cbc,face,bx_(m,k,j,i),eos_.gamma,
+                                          i,wl,wr,bl,br,cbcounts);
+        }
+      });
+      member.team_barrier();
+    }
 
     // compute fluxes over [is,ie+1].  MHD RS also computes electric fields, where
     // (IBY) component of flx = E_{z} = -(v x B)_{z} = -(v1*b2 - v2*b1)
@@ -333,6 +349,17 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
         // (IBY) component of flx = E_{x} = -(v x B)_{x} = -(v2*b3 - v3*b2)
         // (IBZ) component of flx = E_{z} = -(v x B)_{z} =  (v2*b1 - v1*b2)
         if (j>jl) {
+          if (cbactive) {
+            const int face = j == js ? 2 : (j == je+1 ? 3 : -1);
+            if (face >= 0 && cbc.enabled[face] &&
+                mb_bcs(m,face) == BoundaryFlag::outflow) {
+              par_for_inner(member, is-1, ie+1, [&](const int i) {
+                mhd_boundary::ApplyReconstructed(cbc,face,by_(m,k,j,i),eos_.gamma,
+                                                i,wl,wr,bl,br,cbcounts);
+              });
+              member.team_barrier();
+            }
+          }
           // NOTE(@pdmullen): Capture variables prior to if constexpr.
           auto eos = eos_;
           auto indcs = indcs_;
