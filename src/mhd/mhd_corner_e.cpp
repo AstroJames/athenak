@@ -177,25 +177,39 @@ TaskStatus MHD::CornerE(Driver *pdriver, int stage) {
       e1(m,ke+1,j,i) = e1x2_(m,ks,j,i);
 
       Real e3_l2, e3_r2, e3_l1, e3_r1;
-      if (flx1(m,IDN,ks,j-1,i) >= 0.0) {
+      // At zero mass flux neither donor is upwind (GS05, eq. 51).
+      // Average the two corrections so a stationary face has no preferred side.
+      if (flx1(m,IDN,ks,j-1,i) > 0.0) {
         e3_l2 = e3x2_(m,ks,j,i-1) - e3cc_(m,ks,j-1,i-1);
-      } else {
+      } else if (flx1(m,IDN,ks,j-1,i) < 0.0) {
         e3_l2 = e3x2_(m,ks,j,i  ) - e3cc_(m,ks,j-1,i  );
+      } else {
+        e3_l2 = 0.5*((e3x2_(m,ks,j,i-1) - e3cc_(m,ks,j-1,i-1)) +
+                      (e3x2_(m,ks,j,i  ) - e3cc_(m,ks,j-1,i  )));
       }
-      if (flx1(m,IDN,ks,j,i) >= 0.0) {
+      if (flx1(m,IDN,ks,j,i) > 0.0) {
         e3_r2 = e3x2_(m,ks,j,i-1) - e3cc_(m,ks,j  ,i-1);
-      } else {
+      } else if (flx1(m,IDN,ks,j,i) < 0.0) {
         e3_r2 = e3x2_(m,ks,j,i  ) - e3cc_(m,ks,j  ,i  );
+      } else {
+        e3_r2 = 0.5*((e3x2_(m,ks,j,i-1) - e3cc_(m,ks,j  ,i-1)) +
+                      (e3x2_(m,ks,j,i  ) - e3cc_(m,ks,j  ,i  )));
       }
-      if (flx2(m,IDN,ks,j,i-1) >= 0.0) {
+      if (flx2(m,IDN,ks,j,i-1) > 0.0) {
         e3_l1 = e3x1_(m,ks,j-1,i) - e3cc_(m,ks,j-1,i-1);
-      } else {
+      } else if (flx2(m,IDN,ks,j,i-1) < 0.0) {
         e3_l1 = e3x1_(m,ks,j  ,i) - e3cc_(m,ks,j  ,i-1);
-      }
-      if (flx2(m,IDN,ks,j,i) >= 0.0) {
-        e3_r1 = e3x1_(m,ks,j-1,i) - e3cc_(m,ks,j-1,i  );
       } else {
+        e3_l1 = 0.5*((e3x1_(m,ks,j-1,i) - e3cc_(m,ks,j-1,i-1)) +
+                      (e3x1_(m,ks,j  ,i) - e3cc_(m,ks,j  ,i-1)));
+      }
+      if (flx2(m,IDN,ks,j,i) > 0.0) {
+        e3_r1 = e3x1_(m,ks,j-1,i) - e3cc_(m,ks,j-1,i  );
+      } else if (flx2(m,IDN,ks,j,i) < 0.0) {
         e3_r1 = e3x1_(m,ks,j  ,i) - e3cc_(m,ks,j  ,i  );
+      } else {
+        e3_r1 = 0.5*((e3x1_(m,ks,j-1,i) - e3cc_(m,ks,j-1,i  )) +
+                      (e3x1_(m,ks,j  ,i) - e3cc_(m,ks,j  ,i  )));
       }
       // Pair terms exchanged by point reflection before combining the four pairs.
       e3(m,ks,j,i) = 0.25*((e3_l1 + e3_r1) + (e3_l2 + e3_r2) +

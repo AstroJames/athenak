@@ -39,9 +39,9 @@ void StoreInitial(Mesh *pm) {
 }
 
 struct Packet {
-  Real angle, width, transverse, amp, gamma;
+  Real angle, width, transverse, amp, gamma, island_pressure_fraction;
   Real q[7], r[7], bn;
-  bool island;
+  bool island, pressure_pulse;
 
   KOKKOS_INLINE_FUNCTION
   Real Shape(Real x, Real y) const {
@@ -49,6 +49,8 @@ struct Packet {
     if (transverse == 0)
       return exp(-s * s);
     const Real t = (-x * sin(angle) + y * cos(angle)) / transverse;
+    if (pressure_pulse)
+      return exp(-s * s - t * t);
     return (1 - 2 * s * s) * exp(-s * s - t * t);
   }
 
@@ -56,13 +58,16 @@ struct Packet {
   Real Az(Real x, Real y) const {
     if (island)
       return amp * width * exp(-(x * x + y * y) / (2 * width * width));
+    const Real background = (bn * cos(angle) - q[5] * sin(angle)) * y -
+                            (bn * sin(angle) + q[5] * cos(angle)) * x;
+    if (pressure_pulse)
+      return background;
     const Real s = x * cos(angle) + y * sin(angle);
     const Real t = -x * sin(angle) + y * cos(angle);
     const Real integral = transverse == 0
                               ? width * sqrt(M_PI) * 0.5 * erf(s / width)
                               : s * exp(-SQR(s / width) - SQR(t / transverse));
-    return (bn * cos(angle) - q[5] * sin(angle)) * y -
-           (bn * sin(angle) + q[5] * cos(angle)) * x - amp * r[5] * integral;
+    return background - amp * r[5] * integral;
   }
 };
 
@@ -254,12 +259,27 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   wave.transverse = pin->GetOrAddReal("problem", "transverse", 0);
   wave.amp = pin->GetOrAddReal("problem", "amp", 1e-5);
   wave.island = pin->GetOrAddBoolean("problem", "island", false);
+  wave.island_pressure_fraction =
+      pin->GetOrAddReal("problem", "island_pressure_fraction", 1.0);
+  wave.pressure_pulse = pin->GetOrAddBoolean("problem", "pressure_pulse", false);
   wave.bn = pin->GetOrAddReal("problem", "bn", 1.0);
   wave.q[0] = 1;
   wave.q[1] = pin->GetOrAddReal("problem", "vflow", 0);
   wave.q[4] = 1;
   wave.q[5] = pin->GetOrAddReal("problem", "bt", 0.7);
   wave.q[6] = pin->GetOrAddReal("problem", "bz", 0.3);
+  if (wave.island && wave.pressure_pulse)
+    throw std::runtime_error("Island and pressure-pulse fixtures are mutually exclusive");
+  if (wave.island &&
+      (!std::isfinite(wave.island_pressure_fraction) ||
+       wave.island_pressure_fraction < 0 ||
+       !(wave.q[4] - 0.5 * wave.island_pressure_fraction * wave.amp * wave.amp *
+                         std::exp(-2.0) > 0)))
+    throw std::runtime_error(
+        "Island pressure fraction must be nonnegative with positive p");
+  if (wave.pressure_pulse &&
+      (!std::isfinite(wave.amp) || !(wave.q[4] + std::fmin(wave.amp, 0.0) > 0)))
+    throw std::runtime_error("Pressure-pulse amplitude must give positive p");
   int mode = pin->GetOrAddInteger("problem", "mode", 6);
   Real speeds[7], r[7][7];
   if (mode < 0 || mode > 6 || wave.width <= 0 || wave.transverse < 0 ||
@@ -312,7 +332,7 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
           b2(m, ind.ks, j, i) = -(wave.Az(x + s.dx1, y) - wave.Az(x, y)) / s.dx1;
         if (i <= ind.ie && j <= ind.je) {
           const Real bz =
-              wave.q[6] + (wave.island ? 0
+              wave.q[6] + (wave.island || wave.pressure_pulse ? 0
                                        : wave.amp * wave.r[6] *
                                              wave.Shape(x + 0.5 * s.dx1,
                                                         two_d ? y + 0.5 * s.dx2 : 0));
@@ -328,10 +348,15 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
         const Real y = two_d ? CellCenterX(j - ind.js, ind.nx2, s.x2min, s.x2max) : 0;
         Real q[7];
         for (int n = 0; n < 7; ++n)
-          q[n] = wave.q[n] + (wave.island ? 0 : wave.amp * wave.r[n] * wave.Shape(x, y));
+          q[n] = wave.q[n] + (wave.island || wave.pressure_pulse
+                                 ? 0
+                                 : wave.amp * wave.r[n] * wave.Shape(x, y));
+        if (wave.pressure_pulse)
+          q[4] += wave.amp * wave.Shape(x, y);
         if (wave.island) {
           const Real r2 = (x * x + y * y) / (wave.width * wave.width);
-          q[4] += 0.5 * wave.amp * wave.amp * (1 - r2) * exp(-r2);
+          q[4] += 0.5 * wave.amp * wave.amp * wave.island_pressure_fraction *
+                  (1 - r2) * exp(-r2);
         }
         const Real v[3] = {q[1] * cos(wave.angle) - q[2] * sin(wave.angle),
                            q[1] * sin(wave.angle) + q[2] * cos(wave.angle), q[3]};

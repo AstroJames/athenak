@@ -251,8 +251,10 @@ void HLLD(TeamMember_t const &member, const EOS_Data &eos,
       // (KGF): group transverse by, bz terms for floating-point associativity symmetry
       urst.e = (sdr*ur.e - ptr*wr_ivx + ptst*spd[2] +
                 bxi*(wr_ivx*bxi + (wr_ivy*ur.by + wr_ivz*ur.bz) - vbstr))*sdmr_inv;
-      // ul** and ur** - if Bx is near zero, same as *-states
-      if (0.5*bxsq < (HLLD_SMALL_NUMBER)*ptst) {
+      // Only a vanishing normal field removes the rotational waves. Collapsing
+      // them at a finite field leaves unequal left/right fluxes at a stationary
+      // contact and gives its arbitrary donor choice a directional bias.
+      if (bxsq == 0.0) {
         uldst = ulst;
         urdst = urst;
       } else {
@@ -320,6 +322,11 @@ void HLLD(TeamMember_t const &member, const EOS_Data &eos,
       }
 
       //--- Step 6.  Compute flux
+      // Rotational waves leave density unchanged. Evaluate the identical
+      // star-state mass flux directly, avoiding cancellation at stationary
+      // contacts where a round-off sign would select an arbitrary CT donor.
+      const Real fmass_l = ulst.d * spd[2];
+      const Real fmass_r = urst.d * spd[2];
       uldst.d = spd[1] * (uldst.d - ulst.d);
       uldst.mx = spd[1] * (uldst.mx - ulst.mx);
       uldst.my = spd[1] * (uldst.my - ulst.my);
@@ -372,7 +379,7 @@ void HLLD(TeamMember_t const &member, const EOS_Data &eos,
         flxi.bz = fr.bz;
       } else if (spd[1] >= 0.0) {
         // return Fl*
-        flxi.d = fl.d  + ulst.d;
+        flxi.d = fmass_l;
         flxi.mx = fl.mx + ulst.mx;
         flxi.my = fl.my + ulst.my;
         flxi.mz = fl.mz + ulst.mz;
@@ -381,7 +388,7 @@ void HLLD(TeamMember_t const &member, const EOS_Data &eos,
         flxi.bz = fl.bz + ulst.bz;
       } else if (spd[2] >= 0.0) {
         // return Fl**
-        flxi.d = fl.d  + ulst.d + uldst.d;
+        flxi.d = fmass_l;
         flxi.mx = fl.mx + ulst.mx + uldst.mx;
         flxi.my = fl.my + ulst.my + uldst.my;
         flxi.mz = fl.mz + ulst.mz + uldst.mz;
@@ -390,7 +397,7 @@ void HLLD(TeamMember_t const &member, const EOS_Data &eos,
         flxi.bz = fl.bz + ulst.bz + uldst.bz;
       } else if (spd[3] > 0.0) {
         // return Fr**
-        flxi.d = fr.d + urst.d + urdst.d;
+        flxi.d = fmass_r;
         flxi.mx = fr.mx + urst.mx + urdst.mx;
         flxi.my = fr.my + urst.my + urdst.my;
         flxi.mz = fr.mz + urst.mz + urdst.mz;
@@ -399,7 +406,7 @@ void HLLD(TeamMember_t const &member, const EOS_Data &eos,
         flxi.bz = fr.bz + urst.bz + urdst.bz;
       } else {
         // return Fr*
-        flxi.d = fr.d  + urst.d;
+        flxi.d = fmass_r;
         flxi.mx = fr.mx + urst.mx;
         flxi.my = fr.my + urst.my;
         flxi.mz = fr.mz + urst.mz;

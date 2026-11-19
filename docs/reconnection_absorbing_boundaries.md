@@ -5,8 +5,10 @@ and downstream boundaries while preserving sustained plasma and magnetic-flux
 supply. The opt-in solver prototype and a follow-up treatment for advected
 equilibria are implemented in `tests/boundary_wave`. The latter resolves the
 nonconvergent island-exit result in this benchmark. It is **not enabled for
-reconnection**: a translating equilibrium does not cover a reversing, evolving
-exhaust, and oblique-wave transmission still needs improvement.
+reconnection**. Further tests below identify and fix independent solver symmetry
+defects, but show that the equilibrium-gradient model retains an incoming-wave
+offset after strong pulses. It is unsuitable as a general reconnection exhaust
+boundary in its current form.
 
 ## Current evidence
 
@@ -267,6 +269,117 @@ extended domain, then test a characteristic upstream reservoir with emergent
 inflow. A short reconnection replay should change only the downstream treatment
 while retaining upstream supply. The present result supports that development
 path but does not establish indefinite steady reconnection.
+
+## Further tests and solver corrections (2026-11-18)
+
+The following controls distinguish bulk numerical errors from an inadequate
+boundary model. They do not establish the cause of X-point trapping in the
+Trillium reconnection runs, which have not been rerun with these corrections.
+
+### Symmetry defects in the interior solver
+
+Reversed-island integrations in an extended domain develop the same asymmetry
+as the short-domain tests on their first step, before a boundary can affect the
+island. Three isolated changes resolve most of that error:
+
+1. The 2D corner-electric-field calculation selected one donor when the mass
+   flux was exactly zero. It now averages both corrections, as prescribed by
+   [Gardiner and Stone (2005), equation 51](https://arxiv.org/pdf/astro-ph/0501557)
+   and [Stone et al. (2008), equation 71](https://arxiv.org/pdf/0804.0402).
+   Nonzero fluxes retain their original upwind donor. For HLLE the first-step
+   extended-domain rotation error falls from 1.81e-4 to 3.33e-16. The analogous
+   3D donor selections have not been changed or validated by this 2D test.
+2. Ideal HLLD discarded its double-star states whenever normal magnetic pressure
+   fell below a fraction of total pressure. At finite normal field this can
+   leave unequal left and right transverse fluxes at a stationary contact.
+   The code now retains the rotational waves whenever computed B_normal² is
+   nonzero. The separate denominator-degeneracy guards remain unchanged.
+   An actual-kernel test with rho=p=1, B_normal=.01, opposite B_t=±.002 and
+   equal tangential velocity gives an old transverse-momentum flux jump of
+   4e-5 as normal velocity crosses zero. The corrected stationary flux is
+   approximately 1.7e-20, consistent with its analytic zero value.
+3. The subsonic HLLD density flux now uses the algebraically identical
+   `rho_star * S_contact`. Subtracting two large flux terms could previously
+   leave a spurious sign at an exactly stationary contact, which selected a
+   one-sided CT donor. Supersonic fluxes and all other flux components retain
+   their existing formulas. No tolerance-based zeroing is introduced.
+
+Together, the 32²/64² island rotation differences at t=1 decrease from
+9.98e-4/4.43e-4 to 1.22e-9/4.25e-9. The 64² extended reference improves from
+3.17e-4 to 8.26e-11. Removing this directional bias changes the candidate's
+boundary error only slightly, so improved symmetry is not evidence of improved
+absorption. The new kernel regression covers 1,215 mirrored state pairs,
+large thermodynamic scale changes, weak/zero normal fields and stationary
+contact flux identities. The original kernel fails 494 checks and the version
+with only the weak-field correction fails 152. Both HLLD changes are required.
+The corrected core passes all seven existing 3D WENOZ/HLLD/RK3 linear-wave
+accuracy and 16-to-32 convergence thresholds. Brio-Wu runs at 512, 1024 and
+2048 cells, plus weak/zero-normal-field controls, remain positive and conserve
+to below 5.8e-14 in the checked integral balances. Successive density and
+pressure L1 differences decrease under refinement. Full SERIAL and 1/2/4-rank
+MPI boundary regressions, restart, FOFC, CT and numerical budgets also pass.
+The added first-step HLLE rotation regression fails on the original code and
+passes after the CT correction. These checks are CPU only.
+
+### Evolving islands and reservoir supply
+
+`problem/island_pressure_fraction` multiplies only the initial island pressure
+perturbation, with default 1. A value of .5 releases an unforced, unbalanced
+island. Positivity is checked against its analytic pressure minimum. On the
+pre-symmetry-fix benchmark, a 96² evolving island gives equilibrium-boundary
+errors of .522%, 1.095% and 2.233% at t=.6, 1 and 1.4, versus fixed-reference
+.675%, 13.411% and 8.260%. These are matched extended-domain comparisons
+normalized by the initial primitive perturbation. Core compression reaches
+about 8%, but the island partly relaxes before reaching the outlet. The early
+error barely improves with refinement. This is supportive evidence for island
+exit, not general transparency during arbitrary deformation.
+
+`problem/pressure_pulse=true` instead changes only initial pressure by a Gaussian
+perturbation, leaving rho, velocity and B uniform. It cannot be combined with
+the island fixture. A beta=1 pressure deficit `delta_p=-.5 exp[-(x/.12)²]`
+draws plasma into the unit interval from a resting characteristic reservoir.
+At 128 cells and t=.25, boundary-adjacent velocities are approximately
+±.108 directed inward, without prescribed inflow speed. The mass rises to
+1.009303 versus 1.009211 in the larger-domain reference. Its normalized
+primitive error is .408%. This is transient replenishment, not a demonstration
+of sustained supply in reconnection. Default island and eigenpacket fixtures
+remain bitwise unchanged by the two new initialization options.
+
+### Strong pulses rule out the current gradient-only exhaust
+
+A finite fast packet with amplitude -.4 on an outward mean velocity .1 drives
+the outlet temporarily into backflow. After it exits, the equilibrium option
+retains an incoming fast-mode offset. Fresh runs with the corrected core and
+matched extended-domain references give:
+
+| Cells per unit length | Equilibrium-gradient error | Fixed-reference error |
+| --- | --- | --- |
+| 128 | 13.4072% | 3.2410% |
+| 256 | 4.4335% | 3.6635% |
+| 512 | 12.4348% | Not measured |
+| 1024 | 10.5611% | Not measured |
+
+These primitive L2 errors at t=.8 use the initial perturbation norm. Positivity,
+divB, numerical budgets and fallback counters all pass despite the poor accuracy.
+Resolution does not reliably remove the offset.
+
+RK-stage instrumentation finds real disagreements between the cell and
+reconstructed-face flow signs. A variant that synchronizes those decisions
+slightly worsens the errors and is rejected. Delaying gradient activation until
+after the sharp pulse reduces the 128-cell error to about 3.25%, but that
+externally scheduled switch is only a diagnostic control. A separate mean-flow
+.6 test never reverses, has no stage sign disagreement, and still retains an
+offset. Thus backflow is not required: incoming-gradient conditions do not
+control the accumulated incoming amplitude after a strong disturbance.
+
+No flow-sign synchronization, scheduled activation, pressure clamp or relaxation
+parameter has been added as an absorbing-boundary fix. Keep the equilibrium
+option experimental. The next boundary model needs a declared exterior mean
+and a tested way to control incoming amplitudes while preserving the force
+balance of outgoing structures. Any relaxation or exterior buffer must be a
+separate matched control. The independent solver corrections can be tested
+with the simple restored-upstream setup without adopting this failed exhaust
+model. No new Trillium run has been submitted.
 
 ## Validation sequence
 

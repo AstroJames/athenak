@@ -210,6 +210,44 @@ def check_superfast_profile(case, root):
         np.testing.assert_allclose(ghosts[:, columns], expected, rtol=0, atol=2e-13)
 
 
+def check_stationary_face_symmetry(case):
+    """A zero-mass-flux CT face must not choose a preferred donor side.
+
+    HLLE has exactly zero transverse mass flux on the first step of this
+    constant-density island. Compare opposite advection under a 180-degree
+    rotation, before the disturbance reaches the native outer boundaries.
+    """
+    overlay = "\n<problem>\nisland=true\nwidth=0.08\nbt=0\nbz=0.2\n"
+    settings = {'n': 32, 'extent': 3, 'plane': '2d', 'block': 32,
+                'input_overlay': overlay, 'problem/angle': 0.,
+                'problem/bn': 0., 'problem/amp': .8, 'problem/absorbing': False,
+                'mhd/rsolver': 'hlle', 'time/nlim': 1}
+    positive = case('stationary_face_positive', **settings, **{'problem/vflow': .5})
+    negative = case('stationary_face_negative', **settings, **{'problem/vflow': -.5})
+    negative = negative[::-1].copy()
+    negative[:, [0, 1, 3, 4, 7, 8]] *= -1
+    np.testing.assert_allclose(positive[:, :10], negative[:, :10], rtol=0, atol=2e-12)
+
+
+def check_pressure_reservoir(case):
+    """A pressure deficit must draw compatible inflow from a resting reservoir."""
+    overlay = ("\n<problem>\npressure_pulse=true\nwidth=0.12\n"
+               "bt=1.4142135623730951\nbz=0\n")
+    settings = {'n': 64, 'input_overlay': overlay, 'problem/bn': 0.,
+                'problem/amp': -.5, 'time/tlim': .25}
+    initial = case('reservoir_initial', **settings, **{'time/nlim': 0})
+    reference = case('reservoir_reference', extent=5, **settings,
+                     **{'problem/absorbing': False})
+    reference = reference[abs(reference[:, 0]) < .5]
+    actual = case('reservoir_inflow', **settings)
+    background = np.array([1., 0., 0., 0., 1., 0., np.sqrt(2.), 0.])
+    norm = np.linalg.norm(initial[:, 2:10]-background)
+    error = np.linalg.norm(actual[:, 2:10]-reference[:, 2:10])/norm
+    assert error < .015, error
+    assert actual[0, 3] > .05 and actual[-1, 3] < -.05
+    assert actual[:, 2].mean() > 1.005  # replenishment without prescribed velocity
+
+
 def check_equilibrium_outflow(case, root, mpi):
     """Implementation consistency of the opt-in y-outlet equilibrium model.
 
@@ -317,6 +355,10 @@ def run(**kwargs):
 
     check_superfast_profile(case, root)
     report['checks'].append('superfast_ghost_profile_and_internal_energy')
+    check_stationary_face_symmetry(case)
+    report['checks'].append('stationary_face_CT_rotation_symmetry')
+    check_pressure_reservoir(case)
+    report['checks'].append('pressure_reservoir_emergent_inflow')
 
     settings = {'n': 32, 'plane': '2d', 'block': 16, 'problem/angle': .6,
                 'problem/transverse': .12, 'time/tlim': .5,

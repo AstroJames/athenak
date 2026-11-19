@@ -6,7 +6,124 @@
 #include <cstdio>
 #include <limits>
 
+#include "athena.hpp"
+#include "mesh/mesh.hpp"
+#include "mhd/mhd.hpp"
+#include "eos/eos.hpp"
 #include "mhd/characteristic_boundary.hpp"
+#include "mhd/rsolvers/hlld_mhd.hpp"
+
+// Actual Riemann kernel, independent parity and stationary-contact identities.
+// A 180-degree rotation swaps L/R and negates x/y components. At zero normal
+// velocity and equal rho/p, the symmetric tangential jumps have mass flux zero
+// and transverse momentum flux |Bn| sqrt(rho) delta_v, from rotational waves.
+int CheckHLLDFluxSymmetry() {
+  constexpr int states = 3 * 3 * 3 * 9 * 5, count = 2 * states;
+  DvceArray4D<Real> bn("bn", count, 1, 1, 1);
+  DvceArray4D<Real> ey("ey", count, 1, 1, 1), ez("ez", count, 1, 1, 1);
+  DvceArray5D<Real> flux("flux", count, 5, 1, 1, 1);
+  EOS_Data eos{};
+  eos.is_ideal = true;
+  eos.gamma = 5.0 / 3.0;
+  RegionIndcs ind{};
+  DualArray1D<RegionSize> size("size", count);
+  CoordData coord{};
+  const int scratch = 2 * ScrArray2D<Real>::shmem_size(5, 1) +
+                      2 * ScrArray2D<Real>::shmem_size(3, 1);
+  auto policy = Kokkos::TeamPolicy<>(count, Kokkos::AUTO)
+                    .set_scratch_size(0, Kokkos::PerTeam(scratch));
+  Kokkos::parallel_for(
+      "hlld_flux_symmetry", policy, KOKKOS_LAMBDA(const TeamMember_t &member) {
+        const int c = member.league_rank();
+        int id = c / 2;
+        const Real sign = c % 2 == 0 ? 1 : -1;
+        const Real scales[3] = {1e-10, 1, 1e10};
+        const Real rho = scales[id % 3];
+        id /= 3;
+        const Real p = scales[id % 3], a = sqrt(eos.gamma * p / rho);
+        id /= 3;
+        const Real profiles[3] = {0, .002, 1};
+        const Real bt = profiles[id % 3] * sqrt(p);
+        const Real bz = id % 3 == 0 ? 0 : .2 * sqrt(p);
+        const Real delta_v = id % 3 == 2 ? .2 * a : 0;
+        id /= 3;
+        // Include both sides of the former weak-Bn cutoff and c_A = sound speed.
+        const Real normals[9] = {0, 1e-12, -1e-12, .01, -.01, .015, -.015,
+                                  1.2909944487358056, -1.2909944487358056};
+        const Real normal_b = sign * normals[id % 9] * sqrt(p);
+        id /= 9;
+        const Real normal_v[5] = {-100, -1e-14, 0, 1e-14, 100};
+        const Real vn = sign * normal_v[id % 5] * a;
+        ScrArray2D<Real> wl(member.team_scratch(0), 5, 1);
+        ScrArray2D<Real> wr(member.team_scratch(0), 5, 1);
+        ScrArray2D<Real> bl(member.team_scratch(0), 3, 1);
+        ScrArray2D<Real> br(member.team_scratch(0), 3, 1);
+        Kokkos::single(Kokkos::PerTeam(member), [&]() {
+          bn(c, 0, 0, 0) = normal_b;
+          for (int n = 0; n < 5; ++n)
+            wl(n, 0) = wr(n, 0) = 0;
+          for (int n = 0; n < 3; ++n)
+            bl(n, 0) = br(n, 0) = 0;
+          wl(IDN, 0) = wr(IDN, 0) = rho;
+          wl(IEN, 0) = wr(IEN, 0) = p / (eos.gamma - 1);
+          wl(IVX, 0) = wr(IVX, 0) = vn;
+          wl(IVY, 0) = .5 * a * sign + delta_v;
+          wr(IVY, 0) = .5 * a * sign - delta_v;
+          bl(IBY, 0) = bt;
+          br(IBY, 0) = -bt;
+          bl(IBZ, 0) = br(IBZ, 0) = bz;
+        });
+        member.team_barrier();
+        mhd::HLLD(member, eos, ind, size, coord, c, 0, 0, 0, 0, IVX, wl, wr,
+                  bl, br, bn, flux, ey, ez);
+      });
+  auto f = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), flux);
+  auto eyh = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), ey);
+  auto ezh = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), ez);
+  auto bnh = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), bn);
+  int errors = 0;
+  for (int c = 0; c < states; ++c) {
+    int id = c;
+    const Real values[3] = {1e-10, 1, 1e10};
+    const Real rho = values[id % 3];
+    id /= 3;
+    const Real p = values[id % 3], a = sqrt(eos.gamma * p / rho);
+    id /= 3;
+    const Real delta_v = id % 3 == 2 ? .2 * a : 0;
+    id /= 3 * 9;
+    const bool stationary = id % 5 == 2;
+    const Real scale[7] = {rho * a, p, p, p, p * a, sqrt(p) * a, sqrt(p) * a};
+    // Flux parities: rho, mx, my, mz, energy, -F(By), F(Bz).
+    const Real parity[7] = {-1, 1, 1, -1, -1, 1, -1};
+    for (int n = 0; n < 7; ++n) {
+      const Real left = n < 5 ? f(2 * c, n, 0, 0, 0)
+                             : (n == 5 ? eyh(2 * c, 0, 0, 0) : ezh(2 * c, 0, 0, 0));
+      const Real right = n < 5 ? f(2 * c + 1, n, 0, 0, 0)
+                              : (n == 5 ? eyh(2 * c + 1, 0, 0, 0)
+                                        : ezh(2 * c + 1, 0, 0, 0));
+      if (!std::isfinite(left) || !std::isfinite(right) ||
+          std::abs(left - parity[n] * right) >
+              128 * std::numeric_limits<Real>::epsilon() *
+                  (scale[n] + std::fmax(std::abs(left), std::abs(right))))
+        ++errors;
+    }
+    if (stationary) {
+      const Real expected = std::abs(bnh(2 * c, 0, 0, 0)) * sqrt(rho) * delta_v;
+      for (int orientation = 0; orientation < 2; ++orientation) {
+        const int index = 2 * c + orientation;
+        // Exact zero matters: a roundoff residual selects a one-sided CT donor.
+        if (f(index, IDN, 0, 0, 0) != 0)
+          ++errors;
+        if (std::abs(f(index, IVY, 0, 0, 0) - expected) >
+            128 * std::numeric_limits<Real>::epsilon() * (p + expected))
+          ++errors;
+      }
+    }
+  }
+  std::printf("%d HLLD mirrored states, finite/parity/contact fluxes: %d errors\n",
+              states, errors);
+  return errors;
+}
 
 int main(int argc, char **argv) {
   Kokkos::initialize(argc, argv);
@@ -260,6 +377,7 @@ int main(int argc, char **argv) {
       },
       equilibrium_errors);
   errors += equilibrium_errors;
+  errors += CheckHLLDFluxSymmetry();
   Kokkos::finalize();
   std::printf("%d states, Jacobian eigenpairs and %d oriented projections: %d errors\n",
               cases, cases * 16, errors);
