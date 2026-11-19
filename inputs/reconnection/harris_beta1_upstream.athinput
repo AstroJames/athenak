@@ -1,11 +1,12 @@
 # Build: cmake -DPROBLEM=current_sheet_2zone ...
-# Default reconnection baseline: restored upstream x1, native outflow exhaust x2.
-# At every BC update from t=0, x1 ghosts are reset to the Harris equilibrium:
-# rho=p_eq^(1/gamma), p=p_eq, By=B0*tanh(x/a0), Bz=Bg, velocity=0.
-# Only ghost cells are restored; the normal magnetic boundary face remains CT-evolved.
-# Native x1 outflow fills are overwritten by bc_mode=4. No sponge is applied.
-# Downstream control: override only mesh/ix2_bc=diode mesh/ox2_bc=diode.
-# Mode 4 leaves the native exhaust prescription intact (unlike legacy mode 3).
+# Reconnection baseline tested through 20 t_A: characteristic x1 reservoir,
+# consistent ghost pressure/magnetic continuation, and native x2 outflow.
+# Incoming upstream characteristics use rho=p0^(1/gamma), p=p0, By=-/+B0,
+# Bz=bg and reference velocity=0; outgoing/stationary components come from inside.
+# Reference velocity=0 does not fix the boundary velocity. Physical normal
+# magnetic faces remain CT-evolved. Supported here: uniform 2D, mode 4, t_switch=0.
+# Native x2 outflow permits backflow. No sponge or diode clipping is applied.
+# See docs/reconnection_absorbing_boundaries.md for validation and limitations.
 # L=12, v_A=1.41421356: S=L*v_A/eta=1e6; nu=eta gives Pm=1.
 # a0/dx=12.8 at 3072^2. Full-box Alfven time t_A=8.4852813884771408.
 # Endpoint 20 t_A; state, Jz, history and X/O cadence 0.1 t_A (~201 frames).
@@ -59,6 +60,9 @@ ohmic_resistivity = 1.697056272e-05
 viscosity = 1.697056272e-05
 
 <problem>
+characteristic_upstream = true
+consistent_exhaust = true
+consistent_upstream = true
 # .user.hst: X-point rate magnitudes (mean/population std/max), counts and validity.
 # .xpoints.csv / .opoints.csv: all resolved null coordinates at history cadence.
 # No isolated X: rate statistics are NaN, valid_X=0; never interpreted as shutdown.

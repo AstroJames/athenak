@@ -552,9 +552,35 @@ projection throughout the upstream ghosts and corners to roundoff. The full
 `10 t_A` checkpoint remains positive with normalized native divergence
 `5.12e-13`. Neither check establishes a successful physical boundary. Mass and
 total energy increased by 5.22% and 34.80% from their initial values, so restoring
-supply did not prevent attachment. Keep this option experimental. Further
-diagnosis must distinguish outlet/exterior-state effects from interior dynamics
-and insufficient current-sheet resolution before adding another boundary model.
+supply did not prevent attachment with diode exhausts. This result motivated
+a matched native-outflow control before adding another boundary model.
+
+## Reconnection baseline through 20 t_A
+
+The fresh `22_characteristic_upstream_outflow` control changes only the two x2
+flags from diode to outflow relative to run19. It retains the characteristic
+upstream reservoir, both ghost consistency repairs, the same executable and
+initial perturbation, `3072^2` cells, `S=10^6`, WENOZ/HLLD/RK3 and FOFC.
+It reaches exactly `20 t_A` with 201 saved states. All five native checkpoints
+remain finite and positive, with maximum `|div B| dx/B0 = 3.95e-13`.
+All 2304 ranks report zero characteristic projection fallbacks.
+
+The movie, native velocity profiles and complete X/O coordinate lists support
+this combination as the next campaign baseline. Narrow exhausts remain directed
+outward, structures leave the domain, and the earlier sustained boundary throat
+and inward jet do not develop. An interior X point is detected at every saved
+output from `0.1` to `20 t_A`. At the endpoint, three X points lie between
+`y=-2.179` and `-0.582`, at least 3.821 units from either exhaust boundary.
+These lists contain all detected points without persistent identities. Exact
+boundary and degenerate nulls remain excluded, so the velocity and movie checks
+are necessary alongside the coordinates.
+
+The existing `harris_beta1_upstream.athinput` now selects these three options
+explicitly. Its effective parameters match run22 exactly. The C++ defaults
+remain disabled, and the downstream treatment is ordinary outflow with
+consistent ghost fields. Weak return flow and currents outside the central
+sheet remain. Reflection amplitudes, indefinite steadiness and current-sheet
+resolution convergence remain unvalidated by this finite-duration test.
 
 ## Validation sequence
 
