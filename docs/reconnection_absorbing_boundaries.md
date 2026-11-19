@@ -12,7 +12,7 @@ boundary in its current form.
 
 A separate, simpler ghost-state consistency repair is now available in
 `current_sheet_2zone`. It corrects reservoir gas pressure and optionally extends
-the downstream normal field with zero discrete ghost divergence. It retains
+the normal fields with zero discrete ghost divergence at both boundary pairs. It retains
 native outflow/diode velocities and is not a characteristic absorbing boundary.
 
 ## Current evidence
@@ -433,11 +433,56 @@ tests improve with the repair but retain nonconvergent exit error. Incoming
 information is still copied by native outflow: these checks do not establish a
 nonreflecting exhaust or prevention of the reconnection failure.
 
-Fresh full-resolution controls retain all solver corrections and compare the
-reservoir pressure fix alone with the optional downstream repair. Both have a
-200-cycle startup validation gate and an initial endpoint of `6.5 t_A`, beyond
-the original failure onset. Longer integration requires inspecting the same
-stripe and incoming-flow diagnostics and the movies.
+Fresh full-resolution controls retain all solver corrections and reach
+`6.5 t_A`, beyond the original failure onset. Both pass their 200-cycle startup
+gate and final native-field checks. The reservoir pressure fix alone still
+develops the upper stripe: its peak in the comparison box is `11.7017` at
+`3 t_A`. Adding the downstream consistency repair reduces this to `5.687e-5`.
+The full-domain movie through `6.4 t_A` retains a narrow sheet and compact
+islands without the original broad jet entering the lower boundary.
+
+At `6.4 t_A`, the lower active-row `rho*vy` proxy has net outward transport
+`+0.1068`, compared with `-4.996` in the failed run. This is a cell-centred
+diagnostic, not the Riemann mass flux. Local backflow remains, reaching
+`0.155 v_A`, and upstream-edge currents require continued inspection. In the
+actual `6.5 t_A` checkpoints, the maximum relative downstream ghost-pressure
+error falls from `8.2%` to `5.53e-16`; normalized ghost divergence falls from
+`0.0959` to `7.85e-17`. The repaired run's active-cell divergence remains at
+roundoff, `max(|divB|)*dx/B0 = 1.895e-13`.
+
+The continuation was stopped near `10.79 t_A` after inspecting its `10 t_A`
+output. The original lower jet remains absent, but the upper active row now has
+incoming transport proxy `2.5288` and outgoing `0.00413`, with maximum inward
+speed `0.623 v_A`. Inflow faster than `0.1 v_A` spans `4.95` of the domain's
+12-unit width. Upstream-edge current maxima rise from about `2.6` at `6.5 t_A`
+to `37–40` at `10 t_A`, concentrated in the first active x cells. The intended
+outflow state has not been established, despite finite positive fields.
+
+The movie shows a large island growing inside the domain and approaching the
+upper boundary. Strong incoming flow develops inside the domain before reaching
+the top row, so these observations do not establish a boundary-launched wave or
+prove that island growth itself is numerical. All outputs and the complete
+`10 t_A` checkpoint are retained for diagnosis. No `20 t_A` or steady-state
+validation is claimed.
+
+A saved-state audit identifies a remaining upstream ghost inconsistency: the
+physical normal `Bx` is CT-evolved while exterior `Bx` faces are zero. Its maximum
+normalized ghost divergence is `0.008859` at `6.5 t_A`. Reservoir ghost pressure
+already equals its prescribed value to roundoff. The next controlled correction
+continues upstream normal faces consistently with the prescribed tangential
+field, before the downstream repair and final energy rebuild. It is selected by
+`problem/consistent_upstream=true`, defaults to `false`, and requires
+`consistent_exhaust=true` with native outflow/diode x1 flags. The inherited
+scope remains uniform 2D Newtonian ideal MHD in mode 4. The prescribed `By(x)`
+has no y variation, so normal `Bx` is constant across each upstream ghost
+column. The shared corners retain their analytic tangential field.
+
+All 15 local boundary regression groups pass. Disabled behavior matches the
+previous executable bitwise, as do enabled continuous and restarted evolutions.
+Short outflow/diode evolutions remain positive with ghost divergence at
+roundoff. The upstream reservoir targets, active cells, physical normal faces
+and native exhaust velocities remain unchanged by this additional fill. Its
+effect on the long reconnection run must be tested from fresh initial conditions.
 
 ## Validation sequence
 

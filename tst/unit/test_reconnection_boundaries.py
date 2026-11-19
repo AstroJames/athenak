@@ -14,7 +14,8 @@ import numpy as np
 
 
 def run(executable, root, exhaust, mode=4, pressure_probe=False,
-        consistent=False, exhaust_probe=False):
+        consistent=False, exhaust_probe=False, upstream=None, normal_offset=0.6,
+        upstream_flag='outflow'):
     directory = root / f"mode{mode}_{exhaust}"
     directory.mkdir()
     source = f"""<job>
@@ -24,8 +25,8 @@ nghost = 4
 nx1 = 64
 x1min = -0.5
 x1max = 0.5
-ix1_bc = outflow
-ox1_bc = outflow
+ix1_bc = {upstream_flag}
+ox1_bc = {upstream_flag}
 nx2 = 32
 x2min = -0.06
 x2max = 0.06
@@ -68,6 +69,8 @@ t_switch = 0
 bc_mode = {mode}
 consistent_exhaust = {str(consistent).lower()}
 """
+    if upstream is not None:
+        source += f'consistent_upstream = {str(upstream).lower()}\n'
     for n, (axis, variable) in enumerate(
             [(1, "mhd_u"), (2, "mhd_u"), (1, "mhd_bcc"), (2, "mhd_bcc")], 1):
         source += f"""<output{n}>
@@ -102,7 +105,7 @@ ghost_zones = true
             xf = -0.5+(np.arange(73)-4)/64
             yc = -0.06+(np.arange(40)-4+0.5)*0.12/32
             yf = -0.06+(np.arange(41)-4)*0.12/32
-            bx[:] = 0.6 + 0.7*xf[None, None, :] + 0.2*yc[None, :, None]
+            bx[:] = normal_offset + 0.7*xf[None, None, :] + 0.2*yc[None, :, None]
             by[:] += 0.3 - 0.7*yf[None, :, None]
             u[1] = 0.3*u[0]
             u[2] = -5*yc[None, :, None]*u[0]
@@ -225,6 +228,66 @@ def check_consistent_rejections(executable, root, source):
         assert result.returncode != 0 and 'consistent_exhaust requires' in result.stdout
 
 
+def check_consistent_upstream(arrays, diode=False):
+    check_consistent_exhaust(arrays, diode)
+    u, bx, by, bz = arrays
+    div = (bx[:, :, 1:]-bx[:, :, :-1])*64 + \
+          (by[:, 1:, :]-by[:, :-1, :])*(32/0.12)
+    ghosts = np.ones(div.shape, dtype=bool)
+    ghosts[:, 4:-4, 4:-4] = False
+    assert np.max(np.abs(div[ghosts])) < 2e-12
+    # Both normal orientations and every layer, including x/y corner halos.
+    # Nonuniform, evolved physical Bx was retained by run()'s exact-face check.
+    for g in range(1, 5):
+        np.testing.assert_array_equal(bx[:, :, 4-g], bx[:, :, 4])
+        np.testing.assert_array_equal(bx[:, :, 68+g], bx[:, :, 68])
+    x = -0.5+(np.arange(72)-4+0.5)/64
+    expected_by = np.broadcast_to(1.41421356*np.tanh(x/0.125), by.shape)
+    for columns in (slice(0, 4), slice(68, 72)):
+        np.testing.assert_array_equal(by[:, :, columns], expected_by[:, :, columns])
+        np.testing.assert_array_equal(bz[:, :, columns], 0.2)
+
+
+def check_upstream_rejections(executable, root, source):
+    cases = {
+        'upstream_without_exhaust': ('consistent_exhaust = true',
+                                    'consistent_exhaust = false'),
+        'reflecting_upstream': ('ix1_bc = outflow', 'ix1_bc = reflect'),
+    }
+    for name, (old, new) in cases.items():
+        directory = root/name
+        directory.mkdir()
+        (directory/'test.athinput').write_text(source.replace(old, new))
+        result = subprocess.run([str(executable), '-i', 'test.athinput'],
+                                cwd=directory, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+        assert result.returncode != 0 and 'consistent_upstream requires' in result.stdout
+
+
+def check_upstream_default_disabled(executable, root, source):
+    # Evolve the same input with the parameter omitted versus explicitly false.
+    # Compare all native arrays and exact native time/dt/cycle, not rounded tabs.
+    source = source.replace('nlim = 0', 'nlim = 12')
+    source = source.replace('consistent_upstream = true\n', '')
+    states, clocks = [], []
+    for name, text in [('upstream_omitted', source),
+                       ('upstream_false', source.replace('<problem>',
+                        '<problem>\nconsistent_upstream = false'))]:
+        directory = root/name
+        directory.mkdir()
+        (directory/'test.athinput').write_text(text)
+        with (directory/'run.log').open('w') as log:
+            subprocess.run([str(executable), '-i', 'test.athinput'], cwd=directory,
+                           stdout=log, stderr=subprocess.STDOUT, check=True)
+        raw, arrays = read_restart(sorted((directory/'rst').glob('*.rst'))[-1])
+        states.append([a.copy() for a in arrays])
+        offset = raw.index(b'<par_end>')+10+8+72+2*76
+        clocks.append(struct.unpack_from('=ddi', raw, offset))
+    assert clocks[0] == clocks[1]
+    for a, b in zip(*states):
+        np.testing.assert_array_equal(a, b)
+
+
 def check_upstream(arrays):
     u, _, b, _ = arrays
     ghosts = np.abs(u[:, 2]) > 0.5
@@ -289,6 +352,20 @@ def main():
         source = (root/'consistent_outflow/mode4_outflow/test.athinput').read_text()
         check_consistent_rejections(executable, root, source)
         print('PASS: consistent exhaust rejects unsupported modes/dimensions/flags')
+        for exhaust in ('outflow', 'diode'):
+            for normal_offset in (-0.6, 0.6):
+                probe_root = root/f'upstream_{exhaust}_{normal_offset}'
+                probe_root.mkdir()
+                arrays = run(executable, probe_root, exhaust, consistent=True,
+                             exhaust_probe=True, upstream=True,
+                             normal_offset=normal_offset, upstream_flag=exhaust)
+                check_consistent_upstream(arrays, diode=(exhaust == 'diode'))
+                print(f'PASS: consistent upstream + {exhaust}, Bx offset {normal_offset}')
+        source = (root/'upstream_outflow_0.6/mode4_outflow/test.athinput').read_text()
+        check_upstream_rejections(executable, root, source)
+        print('PASS: consistent upstream rejects unsupported dependency/flags')
+        check_upstream_default_disabled(executable, root, source)
+        print('PASS: omitted/false upstream option evolves bitwise identically')
 
 
 if __name__ == "__main__":

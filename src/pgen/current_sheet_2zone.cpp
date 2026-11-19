@@ -55,14 +55,16 @@ struct CurrentSheet2ZoneBCData {
   int bc_mode;  // 1=all-diode, 2=all-IC, 3=mixed, 4=IC x1/native x2
   Real b0, a0, bg, p0, t_switch;
   bool consistent_exhaust;
+  bool consistent_upstream;
 };
 
-CurrentSheet2ZoneBCData cs2_bc = {0, 3, 0.0, 1.0, 0.0, 1.0, -1.0, false};
+CurrentSheet2ZoneBCData cs2_bc = {0, 3, 0.0, 1.0, 0.0, 1.0, -1.0, false, false};
 bool cs2_bc_switch_logged = false;
 
 void CurrentSheet2ZoneBoundary(Mesh *pm);
 void CurrentSheet2ZoneReservoirEnergy(Mesh *pm);
 void CurrentSheet2ZoneConsistentExhaust(Mesh *pm);
+void CurrentSheet2ZoneConsistentUpstream(Mesh *pm);
 void ReconnectionHistory(HistoryData *data, Mesh *pm);
 Real recon_eta, recon_norm;
 std::string &ReconnectionFile() {
@@ -92,6 +94,21 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   int bc_mode = pin->GetOrAddInteger("problem", "bc_mode", 3);
   const bool consistent_exhaust =
       pin->GetOrAddBoolean("problem", "consistent_exhaust", false);
+  const bool consistent_upstream =
+      pin->GetOrAddBoolean("problem", "consistent_upstream", false);
+  if (consistent_upstream) {
+    // The exhaust guard below also enforces uniform 2D Newtonian ideal MHD
+    // and mode 4. Both continuations are needed for consistent shared corners.
+    if (!consistent_exhaust) {
+      throw std::runtime_error("consistent_upstream requires consistent_exhaust");
+    }
+    for (int face = 0; face < 2; ++face) {
+      const auto flag = pmy_mesh_->mesh_bcs[face];
+      if (flag != BoundaryFlag::outflow && flag != BoundaryFlag::diode) {
+        throw std::runtime_error("consistent_upstream requires outflow or diode x1 boundaries");
+      }
+    }
+  }
   if (iprob == 3 && (bc_mode < 1 || bc_mode > 4)) {
     throw std::runtime_error("current_sheet_2zone requires bc_mode in [1,4]");
   }
@@ -112,7 +129,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   }
 
   // For iprob==3, override the native mesh BCs with the chosen mode at t_switch.
-  cs2_bc = {iprob, bc_mode, bb0, a0, bg, p0, t_switch, consistent_exhaust};
+  cs2_bc = {iprob, bc_mode, bb0, a0, bg, p0, t_switch,
+            consistent_exhaust, consistent_upstream};
   if (iprob == 3) {
     // Force user BC execution even when mesh faces are physical (e.g., diode/outflow),
     // so the t_switch override can run.
@@ -380,6 +398,7 @@ void CurrentSheet2ZoneBoundary(Mesh *pm) {
   // extending normal magnetic faces with zero discrete ghost divergence.
   // The x1 fill above also sets the shared corner ghosts to the reservoir.
   if (bc_mode == 4) {
+    if (cs2_bc.consistent_upstream) CurrentSheet2ZoneConsistentUpstream(pm);
     CurrentSheet2ZoneReservoirEnergy(pm);
     if (cs2_bc.consistent_exhaust) {
       CurrentSheet2ZoneConsistentExhaust(pm);
@@ -485,6 +504,38 @@ void CurrentSheet2ZoneBoundary(Mesh *pm) {
     }
   });
   if (bc_mode == 2 || bc_mode == 3) CurrentSheet2ZoneReservoirEnergy(pm);
+}
+
+// Preserve the prescribed reservoir tangential fields while extending normal
+// ghost faces from the CT-evolved physical x1 face. The y-independent analytic
+// By makes this constant Bx continuation. Run after the analytic x1 fill, before
+// reservoir energy and x2 repair, so their shared corners remain consistent.
+// No active cell or physical normal face is modified. This is not an absorber.
+void CurrentSheet2ZoneConsistentUpstream(Mesh *pm) {
+  auto *pack = pm->pmb_pack;
+  const auto ind = pm->mb_indcs;
+  const auto flags = pack->pmb->mb_bcs.d_view;
+  const auto size = pack->pmb->mb_size.d_view;
+  const auto bx = pack->pmhd->b0.x1f;
+  const auto by = pack->pmhd->b0.x2f;
+  par_for("current_sheet_consistent_upstream", DevExeSpace(), 0,pack->nmb_thispack-1,
+          0,ind.nx2+2*ind.ng-1,
+  KOKKOS_LAMBDA(int m, int j) {
+    const int k = ind.ks;
+    for (int side=0; side<2; ++side) {
+      const auto flag = flags(m,side);
+      if (flag != BoundaryFlag::outflow && flag != BoundaryFlag::diode) continue;
+      const int sign = side == 0 ? -1 : 1;
+      const int anchor = side == 0 ? ind.is : ind.ie;
+      for (int g=1; g<=ind.ng; ++g) {
+        const int i = anchor + sign*g;
+        const int inner_face = i + (sign < 0);
+        const int outer_face = i + (sign > 0);
+        const Real transverse_div = (by(m,k,j+1,i) - by(m,k,j,i))/size(m).dx2;
+        bx(m,k,j,outer_face) = bx(m,k,j,inner_face) - sign*size(m).dx1*transverse_div;
+      }
+    }
+  });
 }
 
 // A consistency repair for the native x2 outflow/diode fill, not an absorbing BC.
