@@ -17,10 +17,10 @@ namespace mhd_boundary {
 KOKKOS_INLINE_FUNCTION
 bool Eigensystem(const Real q[7], const Real bn, const Real gamma, Real speed[7],
                  Real r[7][7]) {
-  if (!(gamma > 1.0) || !isfinite(gamma) || !isfinite(bn))
+  if (!(gamma > 1.0) || !Kokkos::isfinite(gamma) || !Kokkos::isfinite(bn))
     return false;
   for (int i = 0; i < 7; ++i)
-    if (!isfinite(q[i]))
+    if (!Kokkos::isfinite(q[i]))
       return false;
   if (!(q[0] > 0.0) || !(q[4] > 0.0))
     return false;
@@ -35,7 +35,7 @@ bool Eigensystem(const Real q[7], const Real bn, const Real gamma, Real speed[7]
   const Real cf2 = 0.5 * (ca2 + ct2 + a2 + gap);
   const Real cs2 = a2 * ca2 / cf2;
   const Real cf = sqrt(cf2), cs = sqrt(cs2), ca = sqrt(ca2);
-  if (!isfinite(cf) || !isfinite(cs))
+  if (!Kokkos::isfinite(cf) || !Kokkos::isfinite(cs))
     return false;
   Real af, as;
   // Evaluate the smaller mixing coefficient from the product identity.
@@ -63,7 +63,7 @@ bool Eigensystem(const Real q[7], const Real bn, const Real gamma, Real speed[7]
   speed[5] = q[1] + ca;
   speed[6] = q[1] + cf;
   for (int j = 0; j < 7; ++j)
-    if (!isfinite(speed[j]))
+    if (!Kokkos::isfinite(speed[j]))
       return false;
   r[0][3] = 1.0;
   for (int side = 0; side < 2; ++side) {
@@ -107,7 +107,7 @@ bool CharacteristicAmplitudes(const Real base[7], const Real r[7][7], const Real
     norm[j] = 0.0;
     for (int i = 0; i < 7; ++i)
       norm[j] = fmax(norm[j], fabs(r[i][j] / scale[i]));
-    if (!(norm[j] > 0.0) || !isfinite(norm[j]))
+    if (!(norm[j] > 0.0) || !Kokkos::isfinite(norm[j]))
       return false;
     for (int i = 0; i < 7; ++i)
       matrix[i][j] = r[i][j] / (scale[i] * norm[j]);
@@ -164,7 +164,7 @@ bool ExteriorState(const Real interior[7], const Real reference[7], const Real b
       !(reference[4] > 0.0))
     return false;
   for (int i = 0; i < 7; ++i)
-    if (!isfinite(interior[i]) || !isfinite(reference[i]))
+    if (!Kokkos::isfinite(interior[i]) || !Kokkos::isfinite(reference[i]))
       return false;
   Real delta[7], amplitude[7];
   for (int n = 0; n < 7; ++n)
@@ -180,7 +180,7 @@ bool ExteriorState(const Real interior[7], const Real reference[7], const Real b
       if (direction * speed[j] >= -zero)
         result[i] += r[i][j] * amplitude[j];
     }
-    if (!isfinite(result[i]))
+    if (!Kokkos::isfinite(result[i]))
       return false;
   }
   if (!(result[0] > 0.0) || !(result[4] > 0.0))
@@ -216,7 +216,7 @@ bool EquilibriumGradient(const Real q[7], const Real bn, const Real gamma, const
     gradient[n] = 0;
     for (int j = 0; j < 7; ++j)
       gradient[n] += r[n][j] * g[j];
-    if (!isfinite(gradient[n]))
+    if (!Kokkos::isfinite(gradient[n]))
       return false;
   }
   return true;

@@ -201,7 +201,7 @@ void MHD::CharacteristicGhosts() {
               }
               bool admissible = qg[0] > 0 && qg[4] > 0;
               for (int n = 0; n < 7; ++n)
-                admissible = admissible && isfinite(qg[n]);
+                admissible = admissible && Kokkos::isfinite(qg[n]);
               if (admissible) {
                 qe.d = qg[0];
                 qe.vx = qg[1];
