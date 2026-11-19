@@ -96,6 +96,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       pin->GetOrAddBoolean("problem", "consistent_exhaust", false);
   const bool consistent_upstream =
       pin->GetOrAddBoolean("problem", "consistent_upstream", false);
+  const bool characteristic_upstream =
+      pin->GetOrAddBoolean("problem", "characteristic_upstream", false);
   if (consistent_upstream) {
     // The exhaust guard below also enforces uniform 2D Newtonian ideal MHD
     // and mode 4. Both continuations are needed for consistent shared corners.
@@ -125,6 +127,47 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       if (flag != BoundaryFlag::outflow && flag != BoundaryFlag::diode) {
         throw std::runtime_error("consistent_exhaust requires outflow or diode x2 boundaries");
       }
+    }
+  }
+
+  if (characteristic_upstream) {
+    // Conditional fixed-reference reservoir on x1 only. Keep the native x2
+    // prescription and both consistency repairs as the provisional fill.
+    // ApplyPhysicalBCs calls CharacteristicGhosts AFTER the user callback, so
+    // it owns the final x1 strips/corners; do not reset Harris energy afterward.
+    if (iprob != 3 || bc_mode != 4 || !consistent_exhaust || !consistent_upstream ||
+        t_switch != 0.0) {
+      throw std::runtime_error(
+          "characteristic_upstream requires iprob=3, bc_mode=4, both consistency "
+          "options, and t_switch=0");
+    }
+    if (!std::isfinite(a0) || !(a0 > 0.0)) {
+      throw std::runtime_error("characteristic_upstream requires finite positive sheet thickness a0");
+    }
+    if (!(pmy_mesh_->mesh_size.x1min < 0.0 && pmy_mesh_->mesh_size.x1max > 0.0)) {
+      throw std::runtime_error("characteristic_upstream requires x1 boundaries on both sides of the sheet");
+    }
+    auto *mhd = pmy_mesh_->pmb_pack->pmhd;
+    auto &cfg = mhd->characteristic_bc;
+    const Real gamma = mhd->peos->eos_data.gamma;
+    for (int face=0; face<2; ++face) {
+      if (pmy_mesh_->mesh_bcs[face] != BoundaryFlag::outflow) {
+        throw std::runtime_error("characteristic_upstream requires native outflow x1 flags");
+      }
+      cfg.enabled[face] = true;
+      cfg.equilibrium_outflow[face] = false;
+      cfg.pressure_only[face] = false;
+      for (int n=0; n<8; ++n) cfg.reference[face][n] = 0.0;
+      cfg.reference[face][0] = std::pow(p0, 1.0/gamma);
+      cfg.reference[face][4] = p0;
+      cfg.reference[face][6] = face == 0 ? -bb0 : bb0;
+      cfg.reference[face][7] = bg;
+      // The normal Bx is supplied separately by the evolved physical CT face.
+    }
+    mhd->ValidateCharacteristicBCs();
+    if (global_variable::my_rank == 0) {
+      std::cout << "Characteristic upstream reservoir: fixed incoming reference, "
+                << "native consistent x2 exhaust" << std::endl;
     }
   }
 

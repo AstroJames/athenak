@@ -497,11 +497,51 @@ The run was stopped and its outputs preserved.
 The strong lower jet appears first near the outlet at `5.8 t_A`, followed by
 inward propagation in the sampled rows. The upper jet grows strongly over
 `6.1–6.3 t_A`. Weaker interior backflow exists earlier, so these samples do not
-identify the initial trigger or prove reflection. The next fresh control uses
+identify the initial trigger or prove reflection. A fresh control uses
 the same executable and both repairs, changing only the two native x2 flags
 from outflow to diode. This tests the effect of copying incoming ghost momentum.
 Diode clipping alone neither guarantees outward Riemann mass flux nor provides
-an absorbing boundary. Its full reconnection validation remains pending.
+an absorbing boundary.
+
+The diode control suppresses the broad incoming jets through `6.5 t_A`, but
+does not solve the later boundary attachment. At `10 t_A`, a one-sided upward
+exhaust spans the box with its narrow throat at the lower boundary. The lower
+first active row still has positive net outward transport, while rows 0.5, 1
+and 3 units inside it have negative net outward proxies of `-0.135`, `-0.460`
+and `-1.808`. The diode clips ghost momentum, and outward transport in the first
+active row does not certify the interior flow. The run was stopped and its
+checkpoint retained.
+
+Upstream native current maxima reach `75.8`, concentrated in the first x cells.
+In the 2-by-2 mean map, the complete first upstream columns have `|Jz|>5`, while
+the pressure in the upstream strips lies between `0.49` and `0.76`, compared
+with reservoir pressure 1. These observations motivate testing how the
+reservoir admits incoming characteristics and releases outgoing disturbances.
+They do not establish that the upstream treatment causes the downstream
+attachment. Interior X points disappear from the saved lists after `8.7 t_A`,
+but the detector excludes exact physical-boundary and degenerate nulls.
+Disappearance alone does not establish reconnection shutdown or locate a
+boundary X point.
+
+The experimental `problem/characteristic_upstream=true` option replaces the
+final x1 ghost prescription with the existing fixed-reference characteristic
+reservoir. It defaults to false and requires mode 4, both consistency options,
+`t_switch=0`, positive finite sheet thickness, and native outflow x1 flags.
+The reference is `rho=p0^(1/gamma)`, `p=p0`, zero velocity, `By=-B0/+B0` and
+`Bz=bg`. These tangential-field values assume asymptotic upstream boundaries,
+as in the campaign's `x=+/-6`, `a0=0.05` setup. The physical normal `Bx` remains
+CT-evolved. Zero reference velocity does not prescribe zero boundary velocity.
+
+Characteristic filling runs after the current-sheet callback and owns the
+final upstream strips and shared corners. Its projected pressure and actual
+staggered field determine ghost energy. No subsequent Harris reset is applied.
+The downstream prescription is retained, and neither the experimental
+equilibrium-gradient exhaust nor a sponge is enabled. Local restart, mixed
+corner, forced-FOFC and finite-diffusion checks pass. Four-block evolutions on
+1, 2 and 4 MPI ranks have bitwise-identical native fields and clocks. These
+implementation checks and the transient pressure-deficit benchmark do not
+validate the failed reconnection case. The next fresh full-resolution control
+holds the diode exhausts fixed and changes only this upstream option.
 
 ## Validation sequence
 

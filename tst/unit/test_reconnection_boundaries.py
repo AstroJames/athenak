@@ -15,7 +15,7 @@ import numpy as np
 
 def run(executable, root, exhaust, mode=4, pressure_probe=False,
         consistent=False, exhaust_probe=False, upstream=None, normal_offset=0.6,
-        upstream_flag='outflow'):
+        upstream_flag='outflow', characteristic=None):
     directory = root / f"mode{mode}_{exhaust}"
     directory.mkdir()
     source = f"""<job>
@@ -71,6 +71,8 @@ consistent_exhaust = {str(consistent).lower()}
 """
     if upstream is not None:
         source += f'consistent_upstream = {str(upstream).lower()}\n'
+    if characteristic is not None:
+        source += f'characteristic_upstream = {str(characteristic).lower()}\n'
     for n, (axis, variable) in enumerate(
             [(1, "mhd_u"), (2, "mhd_u"), (1, "mhd_bcc"), (2, "mhd_bcc")], 1):
         source += f"""<output{n}>
@@ -264,15 +266,16 @@ def check_upstream_rejections(executable, root, source):
         assert result.returncode != 0 and 'consistent_upstream requires' in result.stdout
 
 
-def check_upstream_default_disabled(executable, root, source):
+def check_upstream_default_disabled(executable, root, source,
+                                    option='consistent_upstream'):
     # Evolve the same input with the parameter omitted versus explicitly false.
     # Compare all native arrays and exact native time/dt/cycle, not rounded tabs.
     source = source.replace('nlim = 0', 'nlim = 12')
-    source = source.replace('consistent_upstream = true\n', '')
+    source = source.replace(f'{option} = true\n', '')
     states, clocks = [], []
-    for name, text in [('upstream_omitted', source),
-                       ('upstream_false', source.replace('<problem>',
-                        '<problem>\nconsistent_upstream = false'))]:
+    for name, text in [(f'{option}_omitted', source),
+                       (f'{option}_false', source.replace('<problem>',
+                        f'<problem>\n{option} = false'))]:
         directory = root/name
         directory.mkdir()
         (directory/'test.athinput').write_text(text)
@@ -286,6 +289,98 @@ def check_upstream_default_disabled(executable, root, source):
     assert clocks[0] == clocks[1]
     for a, b in zip(*states):
         np.testing.assert_array_equal(a, b)
+
+
+def check_characteristic_upstream(arrays, native):
+    u, bx, by, bz = arrays
+    assert all(np.isfinite(a).all() for a in arrays)
+    # The entire active-x strip, including y ghosts and physical normal faces,
+    # must retain the native consistent exhaust result exactly.
+    for got, want, stop in zip(arrays, native, (68, 69, 68, 68)):
+        np.testing.assert_array_equal(got[..., 4:stop], want[..., 4:stop])
+    pressure = (2/3)*(u[4]-0.5*np.sum(u[1:4]**2, axis=0)/u[0]
+                      -0.5*cell_bsq(bx, by, bz))
+    div = (bx[:, :, 1:]-bx[:, :, :-1])*64 + \
+          (by[:, 1:, :]-by[:, :-1, :])*(32/0.12)
+    ghosts = np.ones(div.shape, dtype=bool)
+    ghosts[:, 4:-4, 4:-4] = False
+    assert np.max(np.abs(div[ghosts])) < 2e-12
+    assert np.min(u[0]) > 0 and np.min(pressure) > 0
+    nu, nbx, nby, nbz = native
+    for sign, anchor, face, columns in [(-1, 4, 4, range(4)),
+                                        (1, 67, 68, range(68, 72))]:
+        reference = np.array([1, 0, 0, 0, 1, sign*1.41421356, 0.2])
+        by_correction = []
+        for j in range(40):  # Includes both x/y corner halos.
+            rho = nu[0, 0, j, anchor]
+            velocity = nu[1:4, 0, j, anchor]/rho
+            field = np.array([0.5*(nbx[0, j, anchor]+nbx[0, j, anchor+1]),
+                              0.5*(nby[0, j, anchor]+nby[0, j+1, anchor]),
+                              0.5*(nbz[0, j, anchor]+nbz[1, j, anchor])])
+            p = (2/3)*(nu[4, 0, j, anchor]-0.5*rho*np.dot(velocity, velocity)
+                       -0.5*np.dot(field, field))
+            qi = np.array([rho, *velocity, p, *field[1:]])
+            bn = nbx[0, j, face]
+            # Independent primitive PDE Jacobian, without the C++ eigenbasis.
+            matrix = velocity[0]*np.eye(7)
+            matrix[0, 1] = rho
+            matrix[1, 4:] = [1/rho, field[1]/rho, field[2]/rho]
+            matrix[2, 5] = matrix[3, 6] = -bn/rho
+            matrix[4, 1] = (5/3)*p
+            matrix[5, 1], matrix[6, 1] = field[1:]
+            matrix[5, 2] = matrix[6, 3] = -bn
+            speed, vectors = np.linalg.eig(matrix)
+            assert np.max(np.abs(speed.imag)) < 1e-13
+            assert np.max(np.abs(vectors.imag)) < 1e-13
+            speed, vectors = speed.real, vectors.real
+            assert np.linalg.cond(vectors) < 100
+            outgoing = sign*speed >= -64*np.finfo(float).eps*np.max(np.abs(speed))
+            amplitude = np.linalg.solve(vectors, qi-reference)
+            expected = reference + vectors[:, outgoing]@amplitude[outgoing]
+            by_correction.append(expected[5]-field[1])
+            for i in columns:
+                actual = np.array([u[0, 0, j, i], *(u[1:4, 0, j, i]/u[0, 0, j, i]),
+                                   pressure[0, j, i], bz[0, j, i]])
+                np.testing.assert_allclose(actual, expected[[0, 1, 2, 3, 4, 6]],
+                                           rtol=2e-13, atol=2e-14)
+        # The staggered tangential field carries the mean adjacent projected
+        # correction; it must not revert to the analytic Harris reservoir.
+        correction = np.pad(by_correction, 1, mode='edge')
+        expected_by = nby[0, :, anchor] + 0.5*(correction[:-1]+correction[1:])
+        for i in columns:
+            np.testing.assert_allclose(by[0, :, i], expected_by,
+                                       rtol=2e-13, atol=2e-14)
+        # This fixture must distinguish projected pressure from a Harris reset.
+        assert np.max(np.abs(pressure[:, :, list(columns)]-1)) > 0.01
+
+
+def check_characteristic_rejections(executable, root, source):
+    # Reach characteristic validation rather than the earlier diffusive-FOFC
+    # restriction. The projection fixtures above retain finite eta and nu.
+    source = '\n'.join(line for line in source.splitlines()
+                       if not line.startswith(('ohmic_resistivity =', 'viscosity =')))
+    cases = {
+        'no_upstream': ('problem/consistent_upstream=false', 'both consistency'),
+        'no_exhaust': ('problem/consistent_exhaust=false', 'consistent_exhaust'),
+        'delayed': ('problem/t_switch=.1', 't_switch=0'),
+        'disabled_callback': ('problem/t_switch=-1', 't_switch=0'),
+        'diode_ix': ('mesh/ix1_bc=diode', 'native outflow x1'),
+        'diode_ox': ('mesh/ox1_bc=diode', 'native outflow x1'),
+        'sheet_at_left': ('mesh/x1min=0', 'both sides of the sheet'),
+        'sheet_at_right': ('mesh/x1max=0', 'both sides of the sheet'),
+        'multipass_fofc': ('mhd/fofc_max_iterations=2', 'single-pass FOFC'),
+        'zero_width': ('problem/a0=0', 'finite positive sheet thickness'),
+        'negative_width': ('problem/a0=-.125', 'finite positive sheet thickness'),
+        'nonfinite_width': ('problem/a0=nan', 'finite positive sheet thickness'),
+    }
+    for name, (override, message) in cases.items():
+        directory = root/f'characteristic_reject_{name}'
+        directory.mkdir()
+        (directory/'test.athinput').write_text(source)
+        result = subprocess.run([str(executable), '-i', 'test.athinput', override],
+                                cwd=directory, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+        assert result.returncode != 0 and message in result.stdout, result.stdout
 
 
 def check_upstream(arrays):
@@ -366,6 +461,25 @@ def main():
         print('PASS: consistent upstream rejects unsupported dependency/flags')
         check_upstream_default_disabled(executable, root, source)
         print('PASS: omitted/false upstream option evolves bitwise identically')
+        for exhaust in ('outflow', 'diode'):
+            for normal_offset in (-0.6, 0.6):
+                states = []
+                for enabled in (False, True):
+                    case = f'characteristic_{exhaust}_{normal_offset}_{enabled}'
+                    probe_root = root/case
+                    probe_root.mkdir()
+                    states.append(run(executable, probe_root, exhaust, consistent=True,
+                                      exhaust_probe=True, upstream=True,
+                                      normal_offset=normal_offset,
+                                      characteristic=enabled))
+                check_characteristic_upstream(states[1], states[0])
+                print(f'PASS: characteristic upstream + {exhaust}, Bx {normal_offset}')
+        source = (probe_root/'mode4_diode/test.athinput').read_text()
+        check_characteristic_rejections(executable, root, source)
+        print('PASS: characteristic upstream rejects unsupported activation')
+        check_upstream_default_disabled(executable, root, source,
+                                        'characteristic_upstream')
+        print('PASS: omitted/false characteristic option evolves bitwise identically')
 
 
 if __name__ == "__main__":
