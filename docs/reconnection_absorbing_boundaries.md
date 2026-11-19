@@ -10,6 +10,11 @@ defects, but show that the equilibrium-gradient model retains an incoming-wave
 offset after strong pulses. It is unsuitable as a general reconnection exhaust
 boundary in its current form.
 
+A separate, simpler ghost-state consistency repair is now available in
+`current_sheet_2zone`. It corrects reservoir gas pressure and optionally extends
+the downstream normal field with zero discrete ghost divergence. It retains
+native outflow/diode velocities and is not a characteristic absorbing boundary.
+
 ## Current evidence
 
 The matched restored-upstream runs use commit `2c026034`, mode 4, and a fixed
@@ -379,7 +384,60 @@ and a tested way to control incoming amplitudes while preserving the force
 balance of outgoing structures. Any relaxation or exterior buffer must be a
 separate matched control. The independent solver corrections can be tested
 with the simple restored-upstream setup without adopting this failed exhaust
-model. No new Trillium run has been submitted.
+model. The subsequent reconnection controls are described below.
+
+## Reconnection failure and ghost consistency repair
+
+The corrected solver with the original mode-4 boundary develops an off-sheet
+current stripe at the upper exhaust around `2.5–3 t_A`, followed by strong inflow
+from the lower exhaust around `5.5 t_A`. Active-cell CT divergence remains near
+roundoff and gas pressure remains positive. Neither check establishes boundary
+accuracy. The run was stopped near `6.48 t_A` with its outputs preserved.
+
+A matched full-resolution four-way comparison at `3 t_A` gives the following
+native maximum `|Jz|` in `0.6 < x < 1.3`, `5.5 < y < 6`:
+
+| CT zero-donor average | HLLD corrections | Maximum `|Jz|` |
+|---|---|---:|
+| off | off | 0.000697 |
+| on | off | 0.000668 |
+| off | on | 0.000681 |
+| on | on | 2.808962 |
+
+This establishes sensitivity to their combination with the existing boundaries,
+not an incorrect formula in either component. Exact-state probes of eight
+native blocks at cycle 200 find no CT–HLLD corner-EMF interaction. In the central
+sheet the weak-normal-field correction instead removes the previously identified
+symmetry defect. Do not reinstate an arbitrary weak-field cutoff on this evidence.
+
+Two independent ghost-state defects have been corrected:
+
+* Reservoir modes 2, 3 and 4 now assemble ghost energy using the actual staggered
+  field after all boundary field writes. The physical normal face remains
+  CT-evolved, so its first ghost-cell average can differ from the analytic Harris
+  field. Using analytic magnetic energy there imposed the wrong gas pressure.
+* `problem/consistent_exhaust=true` enables a mode-4-only downstream repair for
+  uniform 2D Newtonian ideal MHD with native outflow or diode x2 flags. It retains
+  native density, momenta and tangential fields, continues normal ghost faces
+  from the unchanged physical face to satisfy discrete zero divergence, and
+  rebuilds energy from interior gas pressure and actual ghost kinetic/magnetic
+  energy. A final reservoir energy pass handles shared corners. The default is
+  `false`. Upstream magnetic continuation is unchanged.
+
+Nine local regression groups cover nonzero evolved normal fields, corners,
+affine divergence-free fields, inward flow, diode energy and unsupported inputs.
+Active states and physical faces are unchanged by the fill. Disabled integration
+matches the reservoir-only code bitwise; enabled continuous and restarted runs
+also match bitwise. Independent outgoing packet/island and reversed backflow
+tests improve with the repair but retain nonconvergent exit error. Incoming
+information is still copied by native outflow: these checks do not establish a
+nonreflecting exhaust or prevention of the reconnection failure.
+
+Fresh full-resolution controls retain all solver corrections and compare the
+reservoir pressure fix alone with the optional downstream repair. Both have a
+200-cycle startup validation gate and an initial endpoint of `6.5 t_A`, beyond
+the original failure onset. Longer integration requires inspecting the same
+stripe and incoming-flow diagnostics and the movies.
 
 ## Validation sequence
 
@@ -403,7 +461,7 @@ model. No new Trillium run has been submitted.
    upstream supply, `S=10^6`, WENOZ/HLLD/RK3 and FOFC. Retain `20 t_A` and movie
    cadence `0.1 t_A`. Use boundary switches to isolate upstream and downstream
    changes before judging their combination. The existing two production runs
-   remain unchanged as controls; this plan submits no additional campaign jobs.
+   remain unchanged as controls.
 
 ## Verified references
 

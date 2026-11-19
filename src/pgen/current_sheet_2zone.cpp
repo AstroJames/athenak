@@ -40,6 +40,7 @@
 #include "parameter_input.hpp"
 #include "coordinates/cell_locations.hpp"
 #include "mesh/mesh.hpp"
+#include "coordinates/coordinates.hpp"
 #include "globals.hpp"
 #include "eos/eos.hpp"
 #include "hydro/hydro.hpp"
@@ -53,12 +54,15 @@ struct CurrentSheet2ZoneBCData {
   int iprob;
   int bc_mode;  // 1=all-diode, 2=all-IC, 3=mixed, 4=IC x1/native x2
   Real b0, a0, bg, p0, t_switch;
+  bool consistent_exhaust;
 };
 
-CurrentSheet2ZoneBCData cs2_bc = {0, 3, 0.0, 1.0, 0.0, 1.0, -1.0};
+CurrentSheet2ZoneBCData cs2_bc = {0, 3, 0.0, 1.0, 0.0, 1.0, -1.0, false};
 bool cs2_bc_switch_logged = false;
 
 void CurrentSheet2ZoneBoundary(Mesh *pm);
+void CurrentSheet2ZoneReservoirEnergy(Mesh *pm);
+void CurrentSheet2ZoneConsistentExhaust(Mesh *pm);
 void ReconnectionHistory(HistoryData *data, Mesh *pm);
 Real recon_eta, recon_norm;
 std::string &ReconnectionFile() {
@@ -86,12 +90,29 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   Real epsp = pin->GetOrAddReal("problem", "epsp", 0.0);
   Real t_switch = pin->GetOrAddReal("problem", "t_switch", -1.0);
   int bc_mode = pin->GetOrAddInteger("problem", "bc_mode", 3);
+  const bool consistent_exhaust =
+      pin->GetOrAddBoolean("problem", "consistent_exhaust", false);
   if (iprob == 3 && (bc_mode < 1 || bc_mode > 4)) {
     throw std::runtime_error("current_sheet_2zone requires bc_mode in [1,4]");
   }
+  if (consistent_exhaust) {
+    const auto *pack = pmy_mesh_->pmb_pack;
+    if (iprob != 3 || bc_mode != 4 || !pmy_mesh_->two_d || pmy_mesh_->multilevel ||
+        pack->pmhd == nullptr || !pack->pmhd->peos->eos_data.is_ideal ||
+        pack->pcoord->is_special_relativistic || pack->pcoord->is_general_relativistic) {
+      throw std::runtime_error(
+          "consistent_exhaust requires uniform 2D Newtonian ideal MHD, iprob=3, bc_mode=4");
+    }
+    for (int face = 2; face < 4; ++face) {
+      const auto flag = pmy_mesh_->mesh_bcs[face];
+      if (flag != BoundaryFlag::outflow && flag != BoundaryFlag::diode) {
+        throw std::runtime_error("consistent_exhaust requires outflow or diode x2 boundaries");
+      }
+    }
+  }
 
   // For iprob==3, override the native mesh BCs with the chosen mode at t_switch.
-  cs2_bc = {iprob, bc_mode, bb0, a0, bg, p0, t_switch};
+  cs2_bc = {iprob, bc_mode, bb0, a0, bg, p0, t_switch, consistent_exhaust};
   if (iprob == 3) {
     // Force user BC execution even when mesh faces are physical (e.g., diode/outflow),
     // so the t_switch override can run.
@@ -354,10 +375,19 @@ void CurrentSheet2ZoneBoundary(Mesh *pm) {
   });
 
   // Mode 4 restores only the upstream reservoir. ApplyPhysicalBCs has already
-  // filled x2 ghosts using the native mesh flags. Leave those exhaust values
-  // intact so downstream controls do not change the upstream prescription.
+  // filled x2 ghosts using the native mesh flags. By default those exhaust values
+  // remain intact. The optional consistency pass preserves their pressure while
+  // extending normal magnetic faces with zero discrete ghost divergence.
   // The x1 fill above also sets the shared corner ghosts to the reservoir.
-  if (bc_mode == 4) return;
+  if (bc_mode == 4) {
+    CurrentSheet2ZoneReservoirEnergy(pm);
+    if (cs2_bc.consistent_exhaust) {
+      CurrentSheet2ZoneConsistentExhaust(pm);
+      // Reapply reservoir energy after the shared corner magnetic faces change.
+      CurrentSheet2ZoneReservoirEnergy(pm);
+    }
+    return;
+  }
 
   // ── x2 boundaries ───────────────────────────────────────────────────────────
   // bc_mode 1 or 3: diode (outflow copy + clip inward y-momentum)
@@ -451,6 +481,116 @@ void CurrentSheet2ZoneBoundary(Mesh *pm) {
           b0.x3f(m,k,je+j+1,i) = b0.x3f(m,k,je,i);
           if (k == n3-1) {b0.x3f(m,k+1,je+j+1,i) = b0.x3f(m,k+1,je,i);}
         }
+      }
+    }
+  });
+  if (bc_mode == 2 || bc_mode == 3) CurrentSheet2ZoneReservoirEnergy(pm);
+}
+
+// A consistency repair for the native x2 outflow/diode fill, not an absorbing BC.
+// Keep native density, momenta and tangential fields. Continue the normal field
+// from its CT-evolved physical face so each ghost cell has zero discrete div(B),
+// then rebuild energy from the anchor's gas pressure and the actual ghost fields.
+// Inflow information is still copied by native outflow; diode clipping is retained.
+void CurrentSheet2ZoneConsistentExhaust(Mesh *pm) {
+  auto *pack = pm->pmb_pack;
+  const auto ind = pm->mb_indcs;
+  const auto flags = pack->pmb->mb_bcs.d_view;
+  const auto size = pack->pmb->mb_size.d_view;
+  const auto u = pack->pmhd->u0;
+  const auto bx = pack->pmhd->b0.x1f;
+  const auto by = pack->pmhd->b0.x2f;
+  const auto bz = pack->pmhd->b0.x3f;
+  par_for("current_sheet_consistent_exhaust", DevExeSpace(), 0,pack->nmb_thispack-1,
+          0,ind.nx1+2*ind.ng-1,
+  KOKKOS_LAMBDA(int m, int i) {
+    const int k = ind.ks;
+    for (int side=0; side<2; ++side) {
+      const auto flag = flags(m,2+side);
+      if (flag != BoundaryFlag::outflow && flag != BoundaryFlag::diode) continue;
+      const int sign = side == 0 ? -1 : 1;
+      const int anchor = side == 0 ? ind.js : ind.je;
+      const Real rho = u(m,IDN,k,anchor,i);
+      const Real ba[3] = {0.5*(bx(m,k,anchor,i) + bx(m,k,anchor,i+1)),
+                          0.5*(by(m,k,anchor,i) + by(m,k,anchor+1,i)),
+                          0.5*(bz(m,k,anchor,i) + bz(m,k+1,anchor,i))};
+      Real eint = u(m,IEN,k,anchor,i);
+      for (int d=0; d<3; ++d) {
+        const Real mom = u(m,IM1+d,k,anchor,i);
+        eint -= 0.5*(SQR(mom)/rho + SQR(ba[d]));
+      }
+      for (int g=1; g<=ind.ng; ++g) {
+        const int j = anchor + sign*g;
+        const int inner_face = j + (sign < 0);
+        const int outer_face = j + (sign > 0);
+        const Real transverse_div = (bx(m,k,j,i+1) - bx(m,k,j,i))/size(m).dx1;
+        by(m,k,outer_face,i) = by(m,k,inner_face,i) - sign*size(m).dx2*transverse_div;
+        const Real bg[3] = {0.5*(bx(m,k,j,i) + bx(m,k,j,i+1)),
+                            0.5*(by(m,k,j,i) + by(m,k,j+1,i)),
+                            0.5*(bz(m,k,j,i) + bz(m,k+1,j,i))};
+        const Real rhog = u(m,IDN,k,j,i);
+        Real energy = eint;
+        for (int d=0; d<3; ++d) {
+          const Real mom = u(m,IM1+d,k,j,i);
+          energy += 0.5*(SQR(mom)/rhog + SQR(bg[d]));
+        }
+        u(m,IEN,k,j,i) = energy;
+      }
+    }
+  });
+}
+
+// Assemble reservoir energy only after BOTH directional field fills are complete.
+// The physical normal faces remain CT-evolved, so their first ghost-cell averages
+// need not equal the analytic Harris field. Using that analytic magnetic energy
+// would change the prescribed gas pressure. This pass changes only ghost energy;
+// it does not alter the existing magnetic continuation or enforce ghost div(B)=0.
+void CurrentSheet2ZoneReservoirEnergy(Mesh *pm) {
+  const auto ind = pm->mb_indcs;
+  const int ng = ind.ng, is = ind.is, ie = ind.ie, js = ind.js, je = ind.je;
+  const int n1 = ind.nx1 + 2*ng;
+  const int n2 = ind.nx2 > 1 ? ind.nx2 + 2*ng : 1;
+  const int n3 = ind.nx3 > 1 ? ind.nx3 + 2*ng : 1;
+  const int nmb = pm->pmb_pack->nmb_thispack;
+  const auto flags = pm->pmb_pack->pmb->mb_bcs.d_view;
+  const auto size = pm->pmb_pack->pmb->mb_size.d_view;
+  const auto u = pm->pmb_pack->pmhd->u0;
+  const auto bx = pm->pmb_pack->pmhd->b0.x1f;
+  const auto by = pm->pmb_pack->pmhd->b0.x2f;
+  const auto bz = pm->pmb_pack->pmhd->b0.x3f;
+  const Real gm1 = pm->pmb_pack->pmhd->peos->eos_data.gamma - 1.0;
+  const Real amp = cs2_bc.b0, a0 = cs2_bc.a0, p0 = cs2_bc.p0;
+  // Zero reservoir momentum is unchanged by the mode-3 diode corner copy.
+  // Separate kernels avoid reading staggered faces while another thread fills
+  // them, and serialize the shared x1/x2 corner energy assignments in mode 2.
+  par_for("current_sheet_reservoir_energy_x1", DevExeSpace(), 0,nmb-1,0,n3-1,0,n2-1,
+  KOKKOS_LAMBDA(int m, int k, int j) {
+    for (int side=0; side<2; ++side) {
+      if (flags(m,side) == BoundaryFlag::block) continue;
+      for (int g=1; g<=ng; ++g) {
+        const int i = side == 0 ? is-g : ie+g;
+        const Real x = CellCenterX(i-is, ind.nx1, size(m).x1min, size(m).x1max);
+        const Real pressure = p0 + 0.5*SQR(amp)/SQR(cosh(x/a0));
+        const Real b1 = 0.5*(bx(m,k,j,i) + bx(m,k,j,i+1));
+        const Real b2 = 0.5*(by(m,k,j,i) + by(m,k,j+1,i));
+        const Real b3 = 0.5*(bz(m,k,j,i) + bz(m,k+1,j,i));
+        u(m,IEN,k,j,i) = pressure/gm1 + 0.5*(SQR(b1) + SQR(b2) + SQR(b3));
+      }
+    }
+  });
+  if (cs2_bc.bc_mode != 2) return;
+  par_for("current_sheet_reservoir_energy_x2", DevExeSpace(), 0,nmb-1,0,n3-1,0,n1-1,
+  KOKKOS_LAMBDA(int m, int k, int i) {
+    const Real x = CellCenterX(i-is, ind.nx1, size(m).x1min, size(m).x1max);
+    const Real pressure = p0 + 0.5*SQR(amp)/SQR(cosh(x/a0));
+    for (int side=0; side<2; ++side) {
+      if (flags(m,2+side) == BoundaryFlag::block) continue;
+      for (int g=1; g<=ng; ++g) {
+        const int j = side == 0 ? js-g : je+g;
+        const Real b1 = 0.5*(bx(m,k,j,i) + bx(m,k,j,i+1));
+        const Real b2 = 0.5*(by(m,k,j,i) + by(m,k,j+1,i));
+        const Real b3 = 0.5*(bz(m,k,j,i) + bz(m,k+1,j,i));
+        u(m,IEN,k,j,i) = pressure/gm1 + 0.5*(SQR(b1) + SQR(b2) + SQR(b3));
       }
     }
   });
