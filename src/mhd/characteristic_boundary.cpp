@@ -6,6 +6,7 @@
 #include "athena.hpp"
 #include "mesh/mesh.hpp"
 #include "eos/eos.hpp"
+#include "mhd/characteristic_boundary.hpp"
 #include "mhd/mhd.hpp"
 #include "srcterms/srcterms.hpp"
 
@@ -28,6 +29,16 @@ void MHD::ValidateCharacteristicBCs() {
       if (f >= (pm->two_d ? 4 : 2) || pm->mesh_bcs[f] != BoundaryFlag::outflow) {
         throw std::runtime_error("Characteristic faces require native outflow flags");
       }
+      if (characteristic_bc.equilibrium_outflow[f] && characteristic_bc.pressure_only[f])
+        throw std::runtime_error(
+            "Equilibrium outflow cannot also impose pressure-only reference");
+      // High-order reconstruction with FOFC reads four transverse ghost cells.
+      // Lifting cell corrections to staggered B consumes one more cell, and
+      // the equilibrium transverse derivative consumes another. A narrower
+      // halo would use clamped derivatives at internal block/outlet junctions.
+      // Keep this experimental 2D mode's requirement independent of reconstruction.
+      if (characteristic_bc.equilibrium_outflow[f] && pm->two_d && pm->mb_indcs.ng < 6)
+        throw std::runtime_error("2D equilibrium outflow requires mesh/nghost >= 6");
       auto &q = characteristic_bc.reference[f];
       for (int n = 0; n < 8; ++n) {
         if (!std::isfinite(q[n]))
@@ -94,10 +105,116 @@ void MHD::CharacteristicGhosts() {
           const Real bn = dim == 0 ? bx(m, ks, j, edge + (sign > 0))
                                    : by(m, ks, edge + (sign > 0), i);
           qe = qi;
-          if (!mhd_boundary::BoundaryState(cfg, face, bn, gamma, qi, qe)) {
+          if (!cfg.equilibrium_outflow[face] &&
+              !mhd_boundary::BoundaryState(cfg, face, bn, gamma, qi, qe)) {
             Kokkos::atomic_increment(&counts(0));
           }
+          Real samples[3][7] = {};
+          if (cfg.equilibrium_outflow[face]) {
+            for (int h = 0; h <= 2; ++h) {
+              const int ih = dim == 0 ? edge - sign * h : t;
+              const int jh = dim == 0 ? t : edge - sign * h;
+              const Real dh = u(m, IDN, ks, jh, ih);
+              Real vh[3], bh[3];
+              for (int n = 0; n < 3; ++n)
+                vh[n] = u(m, IM1 + n, ks, jh, ih) / dh;
+              bh[0] = 0.5 * (bx(m, ks, jh, ih) + bx(m, ks, jh, ih + 1));
+              bh[1] = 0.5 * (by(m, ks, jh, ih) + by(m, ks, jh + 1, ih));
+              bh[2] = 0.5 * (bz(m, ks, jh, ih) + bz(m, ks + 1, jh, ih));
+              samples[h][0] = dh;
+              samples[h][1] = vh[dim];
+              samples[h][2] = vh[t1];
+              samples[h][3] = vh[t2];
+              samples[h][4] = u(m, IEN, ks, jh, ih) -
+                              0.5 * (dh * (SQR(vh[0]) + SQR(vh[1]) + SQR(vh[2])) +
+                                     SQR(bh[0]) + SQR(bh[1]) + SQR(bh[2]));
+              samples[h][5] = bh[t1];
+              samples[h][6] = bh[t2];
+            }
+          }
+          Real balanced_gradient[7] = {};
+          bool balanced = false;
+          if (cfg.equilibrium_outflow[face] && sign * qi.vx > 0) {
+            const Real dx = dim == 0 ? size(m).dx1 : size(m).dx2;
+            const Real dy = dim == 0 ? size(m).dx2 : size(m).dx1;
+            Real normal[7], d[7] = {}, d_global[3] = {}, deriv[8] = {};
+            for (int n = 0; n < 7; ++n)
+              normal[n] = sign * (3 * samples[0][n] - 4 * samples[1][n] + samples[2][n]) /
+                          (2 * dx);
+            normal[4] *= (gamma - 1);
+            if (two_d) {
+              const int lo = t > 0 ? t - 1 : 0, hi = t < nt - 1 ? t + 1 : nt - 1;
+              Real qt[2][8];
+              for (int h = 0; h < 2; ++h) {
+                const int ih = dim == 0 ? edge : (h == 0 ? lo : hi);
+                const int jh = dim == 0 ? (h == 0 ? lo : hi) : edge;
+                const Real dh = u(m, IDN, ks, jh, ih);
+                qt[h][0] = dh;
+                for (int n = 0; n < 3; ++n)
+                  qt[h][1 + n] = u(m, IM1 + n, ks, jh, ih) / dh;
+                qt[h][5] = 0.5 * (bx(m, ks, jh, ih) + bx(m, ks, jh, ih + 1));
+                qt[h][6] = 0.5 * (by(m, ks, jh, ih) + by(m, ks, jh + 1, ih));
+                qt[h][7] = 0.5 * (bz(m, ks, jh, ih) + bz(m, ks + 1, jh, ih));
+                qt[h][4] = u(m, IEN, ks, jh, ih);
+                for (int n = 0; n < 3; ++n)
+                  qt[h][4] -= 0.5 * (dh * SQR(qt[h][1 + n]) + SQR(qt[h][5 + n]));
+                qt[h][4] *= (gamma - 1);
+              }
+              for (int n = 0; n < 8; ++n)
+                deriv[n] = (qt[1][n] - qt[0][n]) / ((hi - lo) * dy);
+              const int tangent = 1 - dim;
+              const Real divergence = deriv[1 + tangent];
+              Real total_pressure = deriv[4];
+              for (int n = 0; n < 3; ++n)
+                total_pressure += bb[n] * deriv[5 + n];
+              for (int n = 0; n < 3; ++n)
+                d_global[n] =
+                    ((n == tangent ? total_pressure : 0) - bb[tangent] * deriv[5 + n]) /
+                    rho;
+              d[0] = rho * divergence;
+              d[1] = d_global[dim];
+              d[2] = d_global[t1];
+              d[3] = d_global[t2];
+              d[4] = gamma * (gamma - 1) * qi.e * divergence;
+              d[5] = bb[t1] * divergence - bb[tangent] * deriv[1 + t1];
+              d[6] = bb[t2] * divergence - bb[tangent] * deriv[1 + t2];
+            }
+            const Real q[7] = {qi.d,  qi.vx, qi.vy, qi.vz, (gamma - 1) * qi.e,
+                               qi.by, qi.bz};
+            balanced = mhd_boundary::EquilibriumGradient(q, bb[dim], gamma, sign, normal,
+                                                         d, balanced_gradient);
+            balanced_gradient[4] /= (gamma - 1);
+          }
+          if (cfg.equilibrium_outflow[face] && !balanced) {
+            if (sign * qi.vx > 0)
+              Kokkos::atomic_increment(&counts(0));
+            if (!mhd_boundary::BoundaryState(cfg, face, bn, gamma, qi, qe))
+              Kokkos::atomic_increment(&counts(0));
+          }
           for (int g = 1; g <= ng; ++g) {
+            if (cfg.equilibrium_outflow[face] && balanced) {
+              Real qg[7];
+              for (int n = 0; n < 7; ++n) {
+                qg[n] = samples[0][n] + sign * g *
+                                            (dim == 0 ? size(m).dx1 : size(m).dx2) *
+                                            balanced_gradient[n];
+              }
+              bool admissible = qg[0] > 0 && qg[4] > 0;
+              for (int n = 0; n < 7; ++n)
+                admissible = admissible && isfinite(qg[n]);
+              if (admissible) {
+                qe.d = qg[0];
+                qe.vx = qg[1];
+                qe.vy = qg[2];
+                qe.vz = qg[3];
+                qe.e = qg[4];
+                qe.by = qg[5];
+                qe.bz = qg[6];
+              } else {
+                qe = qi;
+                Kokkos::atomic_increment(&counts(0));
+              }
+            }
             const int ig = dim == 0 ? edge + sign * g : t;
             const int jg = dim == 0 ? t : edge + sign * g;
             w(m, IDN, ks, jg, ig) = qe.d;
@@ -110,8 +227,9 @@ void MHD::CharacteristicGhosts() {
             bcc(m, t2, ks, jg, ig) = qe.bz;
           }
         });
-    // Tangential face values are centred averages of the provisional ghost
-    // cell targets, with constant continuation at the outermost ghost corners.
+    // Add the projected/continued CELL correction to the copied staggered field.
+    // Averaging the entire target would filter an already staggered transverse
+    // profile twice. In particular, zero correction must preserve native B_t.
     par_for(
         "characteristic_ghost_tangential", DevExeSpace(), 0, nmb - 1, 0, nt,
         KOKKOS_LAMBDA(int m, int t) {
@@ -121,13 +239,21 @@ void MHD::CharacteristicGhosts() {
           for (int g = 1; g <= ng; ++g) {
             const int c = edge + sign * g;
             if (dim == 0) {
-              by(m, ks, t, c) = 0.5 * (bcc(m, IBY, ks, lo, c) + bcc(m, IBY, ks, hi, c));
+              const Real blo = 0.5 * (by(m, ks, lo, edge) + by(m, ks, lo + 1, edge));
+              const Real bhi = 0.5 * (by(m, ks, hi, edge) + by(m, ks, hi + 1, edge));
+              by(m, ks, t, c) =
+                  by(m, ks, t, edge) +
+                  0.5 * ((bcc(m, IBY, ks, lo, c) - blo) + (bcc(m, IBY, ks, hi, c) - bhi));
               if (t < nt) {
                 bz(m, ks, t, c) = bcc(m, IBZ, ks, t, c);
                 bz(m, ks + 1, t, c) = bcc(m, IBZ, ks, t, c);
               }
             } else {
-              bx(m, ks, c, t) = 0.5 * (bcc(m, IBX, ks, c, lo) + bcc(m, IBX, ks, c, hi));
+              const Real blo = 0.5 * (bx(m, ks, edge, lo) + bx(m, ks, edge, lo + 1));
+              const Real bhi = 0.5 * (bx(m, ks, edge, hi) + bx(m, ks, edge, hi + 1));
+              bx(m, ks, c, t) =
+                  bx(m, ks, edge, t) +
+                  0.5 * ((bcc(m, IBX, ks, c, lo) - blo) + (bcc(m, IBX, ks, c, hi) - bhi));
               if (t < nt) {
                 bz(m, ks, c, t) = bcc(m, IBZ, ks, c, t);
                 bz(m, ks + 1, c, t) = bcc(m, IBZ, ks, c, t);

@@ -2,9 +2,11 @@
 
 Development direction agreed on 2026-11-18: reduce reflections at both upstream
 and downstream boundaries while preserving sustained plasma and magnetic-flux
-supply. The first opt-in solver prototype is implemented and tested in
-`tests/boundary_wave`. It is **not enabled for reconnection**: the nonlinear exit
-and oblique-wave results do not yet justify a production run.
+supply. The opt-in solver prototype and a follow-up treatment for advected
+equilibria are implemented in `tests/boundary_wave`. The latter resolves the
+nonconvergent island-exit result in this benchmark. It is **not enabled for
+reconnection**: a translating equilibrium does not cover a reversing, evolving
+exhaust, and oblique-wave transmission still needs improvement.
 
 ## Current evidence
 
@@ -87,10 +89,9 @@ characteristic families, rather than asserting every residual is a reflected wav
   No projection fallback occurs in these runs.
 - The slow-packet residual with ordinary outflow is 16.10% at 128 cells and
   16.30% at 256. The characteristic result is 0.136% and 0.0350%, respectively.
-  The exact-zero-normal-field fast case remains below 1%, but its 0.094% to
-  0.192% refinement trend needs investigation. The peak lies in the last outlet
-  cell, mainly in a stationary characteristic. Do not claim convergence for
-  every degenerate case from the algebra tests.
+  The original exact-zero-normal-field refinement numbers were invalid because
+  the diagnostic eigenbasis was singular. The correction below supersedes that
+  diagnosis. The solver's regularized eigenbasis did not require changing.
 - For a localized 45-degree packet, the 2D primitive-state relative L2 error is
   1.57% at 48² and 1.92% at 96², versus 2.89% and 3.34% with outflow.
 - A force-balanced magnetic island advected at vy=0.5 leaves a relative L2
@@ -125,12 +126,147 @@ summary outside the repository. Algebra tests use
 resulting executable. The existing reservoir/diode regression also still passes.
 CPU SERIAL and SERIAL+MPI builds were tested. GPU execution is not yet validated.
 
-The first candidate therefore improves transmission but **fails the nonlinear
-exhaust requirement**. The next development must address the transverse force
-balance and evolving exterior mean, and resolve the zero-normal-field refinement
-trend. A separately tested smooth buffer remains an option. No pressure clamp,
-Harris reset at the exhaust, or old inflow-suppressing sponge should be promoted
-on the strength of the normal-packet results. No new 20 t_A campaign was launched.
+The first candidate improves transmission but fails the nonlinear exhaust test.
+The following changes address that specific failure. No new 20 t_A campaign was
+launched, and no existing reconnection input or current-sheet boundary changed.
+
+## Diagnostic and magnetic-profile corrections
+
+At exactly zero normal field, the generic Python eigensolver returned only five
+independent vectors for the seven-dimensional system, with condition number
+5.9e30. Inverting that basis produced meaningless stationary-mode amplitudes.
+The diagnostic now constructs an orthonormal SVD basis for each repeated-speed
+subspace and measures its vector norm, which is invariant to rotations within
+that subspace. Independent Jacobian, conditioning and rotation checks cover
+81 backgrounds. The corrected fast-packet relative residual is 0.534% at 64
+cells, 0.0303% at 128, 0.000238% at 256 and 0.000240% at 512. The small plateau
+scales with incident amplitude as expected for a locally linear boundary model.
+The earlier claim of a worsening zero-normal-field solver error is withdrawn.
+
+A separate implementation defect was real: averaging the full cell-centred
+tangential-field target onto faces filtered the already staggered transverse
+profile twice. Ghost faces now retain the native staggered profile plus the
+averaged characteristic correction. A zero correction therefore leaves that
+profile unchanged. A superfast island intersecting the outlet at initialization
+exposed a 7.4e-4 field error before the fix and zero afterwards. The regression
+also checks internal energy against the actual face-field averages. Normal
+physical faces remain CT-evolved.
+
+## Incoming gradients for advected equilibria
+
+An exiting pressure-balanced island needs incoming characteristic information
+to maintain transverse force balance. Repeatedly projecting its state towards
+a uniform exterior removes part of that information. This is consistent with
+the failure mechanism discussed by [Kee et al., section V](https://arxiv.org/html/2501.17995v1#S5).
+Our follow-up is a conditional equilibrium model, not a generally transparent
+exterior solution.
+
+For the local primitive state
+`q=(rho,v_n,v_t1,v_t2,p,B_t1,B_t2)`, write the ideal equations as
+`partial_t q + A_n partial_n q + C = 0`, where `A_n=R Lambda L` and `C` contains
+transverse derivatives. Removing transverse advection gives
+`D=C-sum_t v_t partial_tangent q`. In the fluid frame,
+
+```
+L (partial_time + v . grad) q = -(Lambda - v_n I) g - L D,
+g = L partial_n q.
+```
+
+For outward material flow, the new option retains the interior outgoing
+gradients and sets each incoming gradient to
+`g_j=-(L D)_j/(lambda_j-v_n)`. This preserves the incoming gradients of a
+uniformly advected force-balanced structure. The denominator cannot vanish for
+an incoming wave when material flows outwards. The cell-centred normal field
+enters this local PDE calculation, while the physical Riemann solver retains
+the CT face-normal field. One-sided second-order normal derivatives and central
+transverse derivatives supply a linear ghost extension. The face-state and FOFC
+paths use that extension instead of applying another uniform-reference reset.
+
+Stagnation and backflow use the original characteristic reservoir prescription.
+Invalid outward gradient solves and inadmissible ghost states are counted and
+fall back explicitly. Cell-centred and reconstructed velocities can select
+different branches near reversal. One bounded reversal test remains positive
+and has no counted fallback, but does not establish general reversal accuracy.
+Unrestricted linear or quadratic extrapolation was also tried and rejected:
+the former failed and the latter generated errors exceeding 100% with many
+fallbacks. Those alternatives are not exposed as supported options.
+
+Enable only in the benchmark with `problem/equilibrium_outflow=true` and
+`problem/equilibrium_face=3` for +y (`0,1,2,3` select -x,+x,-y,+y, and `-1`
+selects all enabled faces). Two-dimensional use requires `mesh/nghost>=6`:
+the WENOZ/FOFC stencil, staggered-field correction and transverse derivative
+otherwise truncate the stencil where an internal block edge meets the outlet.
+The code rejects an insufficient halo. The original characteristic option
+still supports four layers. The pressure-only reference cannot be combined
+with the equilibrium option.
+
+## Follow-up measurements (2026-11-18)
+
+The same island at code time 1.4 now gives the following primitive L2 errors,
+normalized by the initial numerical perturbation. All equilibrium runs below
+use six ghost layers. Analytic columns compare with the exact translated
+continuum equilibrium. Numerical references use an extended domain at identical
+cell spacing. They are distinct diagnostics, neither a reflection coefficient.
+
+| Method | Grid | Analytic error | Extended numerical-reference error |
+| --- | --- | --- | --- |
+| Fixed-reference characteristic, corrected magnetic profile | 96² | 8.4025% | 8.4040% |
+| Incoming equilibrium gradients | 48² | 3.9624% | 3.9278% |
+| Incoming equilibrium gradients | 96² | 2.3028% | 2.3023% |
+| Incoming equilibrium gradients | 192² | 1.3660% | Not computed |
+| Incoming equilibrium gradients | 384² | 0.6990% | Not computed |
+
+The final refinement has observed order 0.97. At 384², all fields remain finite,
+rho_min=0.999956 and p_min=0.998028, maximum active divergence is 3.44e-12,
+and globally summed conservation residuals are below 9.9e-13. There are no
+counted projection fallbacks or FOFC faces. The four-rank result sums numerical
+budgets globally, since individual ranks also exchange transport internally.
+Sampling the analytic magnetic field through the same discrete vector potential
+changes the finest error only to 0.69894%.
+Most of the island has exited by this time: the remaining analytic perturbation
+norm is 3.88% of its initial value, so the finest error is about 18% of that
+remaining perturbation. The crossing-time comparisons below are also needed.
+
+At 48² the island-crossing errors against extended references are 0.106% at
+t=0.6, 2.243% at t=1, 3.928% at t=1.4 and 2.437% at t=3. At t=10 the residual
+relative to the uniform background is 0.2734% of the initial perturbation norm.
+There is no extended numerical reference at t=10. These finite-duration checks
+show that the outgoing island is not retained by this boundary, not that an
+arbitrary reconnection exhaust will behave similarly.
+
+Eight normal packets on outward-flowing backgrounds give residuals below 0.1%
+at 128 cells. However, a localized moving 45-degree packet gives 1.1503% error
+with the equilibrium option versus 0.6780% with the fixed-reference method.
+Thus the improvement for force-balanced structures comes with an oblique-wave
+trade-off. The new model does not yet meet the goal of absorbing both boundaries.
+
+The algebra suite adds 250 equilibrium-gradient cases across both signs and
+zero/nonzero normal fields. The full SERIAL and SERIAL+MPI regressions pass,
+including the corrected diagnostic, magnetic ghost profile, positivity, active
+and ghost CT constraints, numerical budgets, multiple blocks, restart, forced
+FOFC and 1/2/4 ranks for the equilibrium option. With six ghost layers the
+smooth single/multiblock, restart and forced-FOFC states are bitwise identical.
+Finite eta=nu=1.697056272e-5 also passes positivity, CT and flux budgets for the
+equilibrium option. All tests are CPU tests. GPU execution remains unvalidated.
+
+All four outlet directions are stable in a coarse 32² island test, but rotation
+accuracy is unresolved. Rotated states differ by up to 9.98e-4 in a primitive
+component, versus 8.67e-5 for the fixed-reference method and 2.10e-4 for native
+outflow. Initial states agree to round-off, and exact velocity reversal retains
+the discrepancy. The new method amplifies this existing orientation dependence.
+Independent checks found no sign or cyclic-index error in its local gradient
+operator. These tests do not establish rotational invariance of the integrated
+method.
+For exact +/-x velocity reversal, refinement from 32² to 64² reduces the maximum
+difference from 9.98e-4 to 4.43e-4 and the RMS difference from 7.40e-5 to 1.34e-5.
+The peaks lie near the outlet rather than the corners. This is encouraging
+refinement evidence, but the source of the orientation dependence is unresolved.
+
+Next, test departures from equilibrium and sustained flow reversals against an
+extended domain, then test a characteristic upstream reservoir with emergent
+inflow. A short reconnection replay should change only the downstream treatment
+while retaining upstream supply. The present result supports that development
+path but does not establish indefinite steady reconnection.
 
 ## Validation sequence
 

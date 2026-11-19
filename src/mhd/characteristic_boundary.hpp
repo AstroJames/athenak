@@ -93,28 +93,10 @@ bool Eigensystem(const Real q[7], const Real bn, const Real gamma, Real speed[7]
   return true;
 }
 
-// Prescribe incoming perturbations relative to reference, keep outgoing and
-// stationary components from interior. direction is outward +/-1 in the local
-// coordinate basis. Zero-speed modes carry no normal information and are
-// copied. On failure the output is untouched: the caller must select an
-// admissible fallback and account for it. No positivity clipping is hidden in
-// this helper.
+// Coordinates of an arbitrary vector in a regularized characteristic basis.
 KOKKOS_INLINE_FUNCTION
-bool ExteriorState(const Real interior[7], const Real reference[7], const Real bn,
-                   const Real gamma, const int direction, Real exterior[7],
-                   const Real *linearization = nullptr) {
-  if (direction != -1 && direction != 1)
-    return false;
-  Real speed[7], r[7][7];
-  const Real *base = linearization == nullptr ? reference : linearization;
-  if (!Eigensystem(base, bn, gamma, speed, r))
-    return false;
-  if (!(interior[0] > 0.0) || !(interior[4] > 0.0) || !(reference[0] > 0.0) ||
-      !(reference[4] > 0.0))
-    return false;
-  for (int i = 0; i < 7; ++i)
-    if (!isfinite(interior[i]) || !isfinite(reference[i]))
-      return false;
+bool CharacteristicAmplitudes(const Real base[7], const Real r[7][7], const Real value[7],
+                              const Real gamma, Real amplitude[7]) {
   // Normalize rows and columns before the pivoted solve, so units do not set
   // the singularity threshold. No inversion of B_normal or eigenvalue gaps.
   const Real rho = base[0], a = sqrt(gamma * base[4] / rho);
@@ -131,7 +113,7 @@ bool ExteriorState(const Real interior[7], const Real reference[7], const Real b
       matrix[i][j] = r[i][j] / (scale[i] * norm[j]);
   }
   for (int i = 0; i < 7; ++i)
-    matrix[i][7] = (interior[i] - reference[i]) / scale[i];
+    matrix[i][7] = value[i] / scale[i];
   const Real tol = 64.0 * std::numeric_limits<Real>::epsilon();
   for (int j = 0; j < 7; ++j) {
     int pivot = j;
@@ -157,13 +139,46 @@ bool ExteriorState(const Real interior[7], const Real reference[7], const Real b
         matrix[i][k] -= factor * matrix[j][k];
     }
   }
+  for (int j = 0; j < 7; ++j)
+    amplitude[j] = matrix[j][7] / norm[j];
+  return true;
+}
+
+// Prescribe incoming perturbations relative to reference, keep outgoing and
+// stationary components from interior. direction is outward +/-1 in the local
+// coordinate basis. Zero-speed modes carry no normal information and are
+// copied. On failure the output is untouched: the caller must select an
+// admissible fallback and account for it. No positivity clipping is hidden in
+// this helper.
+KOKKOS_INLINE_FUNCTION
+bool ExteriorState(const Real interior[7], const Real reference[7], const Real bn,
+                   const Real gamma, const int direction, Real exterior[7],
+                   const Real *linearization = nullptr) {
+  if (direction != -1 && direction != 1)
+    return false;
+  Real speed[7], r[7][7];
+  const Real *base = linearization == nullptr ? reference : linearization;
+  if (!Eigensystem(base, bn, gamma, speed, r))
+    return false;
+  if (!(interior[0] > 0.0) || !(interior[4] > 0.0) || !(reference[0] > 0.0) ||
+      !(reference[4] > 0.0))
+    return false;
+  for (int i = 0; i < 7; ++i)
+    if (!isfinite(interior[i]) || !isfinite(reference[i]))
+      return false;
+  Real delta[7], amplitude[7];
+  for (int n = 0; n < 7; ++n)
+    delta[n] = interior[n] - reference[n];
+  if (!CharacteristicAmplitudes(base, r, delta, gamma, amplitude))
+    return false;
+  const Real tol = 64.0 * std::numeric_limits<Real>::epsilon();
   Real result[7];
   const Real zero = tol * fmax(fabs(speed[0]), fabs(speed[6]));
   for (int i = 0; i < 7; ++i) {
     result[i] = reference[i];
     for (int j = 0; j < 7; ++j) {
       if (direction * speed[j] >= -zero)
-        result[i] += r[i][j] * matrix[j][7] / norm[j];
+        result[i] += r[i][j] * amplitude[j];
     }
     if (!isfinite(result[i]))
       return false;
@@ -175,12 +190,45 @@ bool ExteriorState(const Real interior[7], const Real reference[7], const Real b
   return true;
 }
 
+// Incoming material-equilibrium gradients; outgoing gradients remain interior.
+// D is the transverse primitive operator with transverse advection removed.
+// This models convected equilibria, not arbitrary exterior wave propagation.
+KOKKOS_INLINE_FUNCTION
+bool EquilibriumGradient(const Real q[7], const Real bn, const Real gamma, const int sign,
+                         const Real normal[7], const Real d[7], Real gradient[7]) {
+  if (sign * q[1] <= 0)
+    return false;  // incoming material requires a reservoir
+  Real speed[7], r[7][7], g[7], transverse[7];
+  if (!Eigensystem(q, bn, gamma, speed, r) ||
+      !CharacteristicAmplitudes(q, r, normal, gamma, g) ||
+      !CharacteristicAmplitudes(q, r, d, gamma, transverse))
+    return false;
+  const Real zero =
+      64 * std::numeric_limits<Real>::epsilon() * fmax(fabs(speed[0]), fabs(speed[6]));
+  for (int j = 0; j < 7; ++j)
+    if (sign * speed[j] < -zero) {
+      const Real relative = speed[j] - q[1];
+      if (fabs(relative) <= zero)
+        return false;
+      g[j] = -transverse[j] / relative;
+    }
+  for (int n = 0; n < 7; ++n) {
+    gradient[n] = 0;
+    for (int j = 0; j < 7; ++j)
+      gradient[n] += r[n][j] * g[j];
+    if (!isfinite(gradient[n]))
+      return false;
+  }
+  return true;
+}
+
 // Opt-in problem-owned data. Reference order is rho,vx,vy,vz,p,Bx,By,Bz.
 // pressure_only retains the interior reference except for the ambient pressure.
 // This is a declared pressure outlet model, not a transparent exterior solution.
 struct BoundaryConfig {
   bool audit_fluxes = false;  // opt-in cumulative numerical boundary transport
   bool enabled[6] = {};
+  bool equilibrium_outflow[6] = {};  // continue incoming material-equilibrium gradients
   bool pressure_only[6] = {};
   Real reference[6][8] = {};
   bool Active() const {
@@ -225,6 +273,9 @@ KOKKOS_INLINE_FUNCTION
 void ApplyPair(const BoundaryConfig &bc, const int face, const Real bn, const Real gamma,
                MHDPrim1D &left, MHDPrim1D &right, const DvceArray1D<int> &failures) {
   const MHDPrim1D inside = face % 2 == 0 ? right : left;
+  const int sign = face % 2 == 0 ? -1 : 1;
+  if (bc.equilibrium_outflow[face] && sign * inside.vx > 0)
+    return;
   MHDPrim1D outside = inside;  // explicit zero-gradient fallback, counted below
   if (!BoundaryState(bc, face, bn, gamma, inside, outside)) {
     Kokkos::atomic_increment(&failures(0));

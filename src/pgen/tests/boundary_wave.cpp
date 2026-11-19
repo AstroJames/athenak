@@ -131,10 +131,20 @@ void ProbeFOFC(ParameterInput *pin, Mesh *pm, std::ofstream &out) {
       qi.vz = w(m, IVX + t2, ind.ks, j, i);
       qi.by = b(m, t1, ind.ks, j, i);
       qi.bz = b(m, t2, ind.ks, j, i);
-      if (!mhd_boundary::BoundaryState(mhd->characteristic_bc, face,
-                                       bn(m, ind.ks, fj, fi), mhd->peos->eos_data.gamma,
-                                       qi, qe))
+      if (mhd->characteristic_bc.equilibrium_outflow[face] && sign * qi.vx > 0) {
+        const int ig = i + (dim == 0 ? sign : 0), jg = j + (dim == 1 ? sign : 0);
+        qe.d = w(m, IDN, ind.ks, jg, ig);
+        qe.e = w(m, IEN, ind.ks, jg, ig);
+        qe.vx = w(m, IVX + dim, ind.ks, jg, ig);
+        qe.vy = w(m, IVX + t1, ind.ks, jg, ig);
+        qe.vz = w(m, IVX + t2, ind.ks, jg, ig);
+        qe.by = b(m, t1, ind.ks, jg, ig);
+        qe.bz = b(m, t2, ind.ks, jg, ig);
+      } else if (!mhd_boundary::BoundaryState(mhd->characteristic_bc, face,
+                                            bn(m, ind.ks, fj, fi),
+                                            mhd->peos->eos_data.gamma, qi, qe)) {
         ++errors;
+      }
       MHDCons1D expected;
       mhd::SingleStateLLF_MHD(sign < 0 ? qe : qi, sign < 0 ? qi : qe,
                               bn(m, ind.ks, fj, fi), mhd->peos->eos_data, expected);
@@ -213,7 +223,8 @@ void SaveState(ParameterInput *pin, Mesh *pm) {
         Real div = (b1(m, ind.ks, j, i + 1) - b1(m, ind.ks, j, i)) / size.dx1;
         if (pm->two_d)
           div += (b2(m, ind.ks, j + 1, i) - b2(m, ind.ks, j, i)) / size.dx2;
-        if (!std::isfinite(div)) throw std::runtime_error("Nonfinite ghost divB");
+        if (!std::isfinite(div))
+          throw std::runtime_error("Nonfinite ghost divB");
         ghost_div = std::fmax(ghost_div, std::abs(div));
       }
   }
@@ -264,6 +275,10 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   for (int f = 0; f < (pmy_mesh_->two_d ? 4 : 2); ++f) {
     cfg.enabled[f] = absorbing && pmy_mesh_->mesh_bcs[f] == BoundaryFlag::outflow;
     cfg.pressure_only[f] = pressure_only;
+    const int equilibrium_face = pin->GetOrAddInteger("problem", "equilibrium_face", 3);
+    if (equilibrium_face < 0 || equilibrium_face == f)
+      cfg.equilibrium_outflow[f] =
+          pin->GetOrAddBoolean("problem", "equilibrium_outflow", false);
     cfg.reference[f][0] = 1;
     cfg.reference[f][1] = wave.q[1] * cos(wave.angle);
     cfg.reference[f][2] = wave.q[1] * sin(wave.angle);

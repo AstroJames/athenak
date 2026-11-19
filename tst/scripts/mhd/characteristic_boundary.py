@@ -20,18 +20,78 @@ logger = logging.getLogger('athena.test.characteristic_boundary')
 _passed = False
 
 
-def eigenvectors(bn=1., v=0.):
+def primitive_jacobian(bn=1., v=0., bt=.7, bz=.3):
     """Independent primitive PDE Jacobian; no imported solver eigenvectors."""
     a = np.eye(7)*v
     a[0, 1] = a[1, 4] = 1
-    a[1, 5], a[1, 6] = .7, .3
+    a[1, 5], a[1, 6] = bt, bz
     a[2, 5] = a[3, 6] = -bn
     a[4, 1] = 5/3
-    a[5, 1], a[6, 1] = .7, .3
+    a[5, 1], a[6, 1] = bt, bz
     a[5, 2] = a[6, 3] = -bn
+    return a
+
+
+def eigenspaces(speed):
+    """Group speeds indistinguishable at round-off, without naming their modes."""
+    tol = 64*np.finfo(float).eps*max(1, np.max(abs(speed)))
+    edges = [0] + (np.flatnonzero(np.diff(speed) > tol)+1).tolist() + [len(speed)]
+    return [slice(lo, hi) for lo, hi in zip(edges[:-1], edges[1:])]
+
+
+def eigenvectors(bn=1., v=0., bt=.7, bz=.3):
+    """Use independent nullspace bases for repeated characteristic speeds.
+
+    LAPACK's general eigensolver need not return independent vectors within a
+    repeated eigenspace: the Bn=0 result previously had condition number 6e30.
+    Keep the original normalized vectors for distinct speeds, and use SVD to
+    obtain an orthonormal basis of each repeated-speed nullspace instead.
+    """
+    a = primitive_jacobian(bn, v, bt, bz)
     speed, right = np.linalg.eig(a)
+    assert np.max(abs(speed.imag)) < 1e-12
+    speed, right = speed.real, right.real
     order = np.argsort(speed)
-    return speed[order], right[:, order]
+    speed, right = speed[order], right[:, order]
+    for group in eigenspaces(speed):
+        count = group.stop-group.start
+        if count > 1:
+            value = np.mean(speed[group])
+            _, _, vh = np.linalg.svd(a-value*np.eye(7))
+            right[:, group] = vh[-count:].T
+            speed[group] = value
+    np.testing.assert_allclose(a @ right, right*speed, rtol=0, atol=2e-12)
+    assert np.linalg.cond(right) < 10, 'Ill-conditioned diagnostic eigenbasis'
+    return speed, right
+
+
+def characteristic_amplitude(components, speed):
+    """Peak amplitude, invariant under rotations within degenerate subspaces."""
+    return max(np.linalg.norm(components[..., group], axis=-1).max()
+               for group in eigenspaces(speed))
+
+
+def check_diagnostic_basis():
+    # Include zero/near-zero normal field and parallel-field coincident speeds.
+    count = 0
+    for bn in (0., -1e-14, 1e-14, -1e-10, 1e-10, -1., 1., -(5/3)**.5, (5/3)**.5):
+        for bt, bz in ((0., 0.), (.7, .3), (1e-12, 0.)):
+            for v in (0., .5, -3.):
+                speed, right = eigenvectors(bn, v, bt, bz)
+                values = np.arange(1., 8.)
+                basis = right.copy()
+                # An arbitrary orthogonal rotation must not change the reported
+                # amplitude of a repeated eigenspace, whose labels are nonunique.
+                for group in eigenspaces(speed):
+                    k = group.stop-group.start
+                    rotation, _ = np.linalg.qr(np.eye(k)+np.ones((k, k)))
+                    basis[:, group] = right[:, group] @ rotation
+                q = right @ values
+                a = characteristic_amplitude(np.linalg.solve(right, q), speed)
+                b = characteristic_amplitude(np.linalg.solve(basis, q), speed)
+                np.testing.assert_allclose(a, b, rtol=2e-13, atol=2e-13)
+                count += 1
+    return count
 
 
 def input_text(n=128, extent=1, plane='x', block=None, **settings):
@@ -126,9 +186,80 @@ def load_case(folder, absorbing=True):
     return data
 
 
+def check_superfast_profile(case, root):
+    """An all-outgoing outlet must not filter its transverse magnetic profile."""
+    # Place a balanced island across the outlet at t=0. v_y=3 is superfast, so
+    # every projected correction vanishes while Bx has resolved x curvature.
+    overlay = "\n<problem>\nisland=true\nwidth=0.08\nbt=0\nbz=0.2\n"
+    for n, x in enumerate((-.12, -.04, 0., .04, .12), 2):
+        overlay += (f"\n<output{n}>\nfile_type=tab\nvariable=mhd_w_bcc\n"
+                    f"id=profile{n}\ndata_format=%24.16e\ndt=10\n"
+                    f"slice_x1={x}\nslice_x3=0\nghost_zones=true\n")
+    case('superfast_profile', n=48, plane='2d', input_overlay=overlay,
+         **{'mesh/x2max': .01, 'problem/angle': np.pi/2,
+            'problem/vflow': 3., 'problem/amp': .8, 'time/nlim': 0})
+    for n in range(2, 7):
+        profile = np.loadtxt(root/'superfast_profile/tab'/
+                             f'state.profile{n}.00000.tab')
+        # Columns: gid,j,y,rho,vx,vy,vz,eint,Bx,By,Bz; normal By follows divB.
+        active = profile[profile[:, 2] < .01][-1]
+        ghosts = profile[profile[:, 2] > .01]
+        assert len(ghosts) == 4 and abs(active[8]) > .01
+        columns = [3, 4, 5, 6, 7, 8, 10]
+        expected = np.broadcast_to(active[columns], (4, len(columns)))
+        np.testing.assert_allclose(ghosts[:, columns], expected, rtol=0, atol=2e-13)
+
+
+def check_equilibrium_outflow(case, root, mpi):
+    """Implementation consistency of the opt-in y-outlet equilibrium model.
+
+    This has no physical-accuracy acceptance threshold: that requires a matched
+    larger-domain reference. load_case checks budgets, positivity and active/
+    ghost CT constraints on every run, including the restarted invocation.
+    """
+    overlay = ("\n<problem>\nisland=true\nwidth=0.08\nbt=0\nbz=0.2\n"
+               "equilibrium_outflow=true\nequilibrium_face=3\n")
+    settings = {'n': 32, 'plane': '2d', 'block': 16, 'input_overlay': overlay,
+                'problem/angle': np.pi/2, 'problem/vflow': .5, 'problem/bn': 0.,
+                'problem/amp': .8, 'time/tlim': 1., 'mesh/nghost': 6}
+    # Four layers truncate the composite WENO/FOFC, staggered-field lift, and
+    # transverse-derivative stencil at an internal block/outlet junction.
+    try:
+        case('equilibrium_short_halo',
+             **dict(settings, **{'mesh/nghost': 4, 'time/nlim': 0}))
+    except subprocess.CalledProcessError:
+        log = (root/'equilibrium_short_halo/run.log').read_text()
+        assert '2D equilibrium outflow requires mesh/nghost >= 6' in log
+    else:
+        raise AssertionError('2D equilibrium outflow accepted an insufficient halo')
+    reference = case('equilibrium_multiblock', **settings)
+    single = case('equilibrium_singleblock', **dict(settings, block=32))
+    np.testing.assert_allclose(single, reference, rtol=0, atol=3e-12)
+    checkpoint = sorted((root/'equilibrium_multiblock/rst').glob('*.rst'))[1]
+    restarted = case('equilibrium_restart', restart=checkpoint, **settings)
+    np.testing.assert_allclose(restarted, reference, rtol=0, atol=3e-12)
+    # Apply the forced fallback after the island has reached the outlet, so
+    # the test exercises a nonuniform equilibrium ghost state and face EMF.
+    forced = case('equilibrium_fofc', **settings, **{'problem/probe_fofc': True})
+    np.testing.assert_allclose(forced, reference, rtol=0, atol=3e-12)
+    case('equilibrium_diffusive', **settings,
+         **{'mhd/ohmic_resistivity': 1.697056272e-5,
+            'mhd/viscosity': 1.697056272e-5})
+    checks = ['equilibrium_outflow_halo_validation', 'equilibrium_outflow_budget_CT',
+              'equilibrium_outflow_blocks',
+              'equilibrium_outflow_restart', 'equilibrium_outflow_forced_FOFC',
+              'equilibrium_outflow_finite_eta_nu']
+    if mpi:
+        for ranks in (2, 4):
+            actual = case(f'equilibrium_ranks{ranks}', ranks=ranks, **settings)
+            np.testing.assert_allclose(actual, reference, rtol=0, atol=3e-12)
+        checks.append('equilibrium_outflow_MPI_1_2_4_ranks')
+    return checks
+
 def run(**kwargs):
     global _passed
     _passed = False
+    basis_checks = check_diagnostic_basis()
     exe = Path(os.environ.get('ATHENA_CHARACTERISTIC_EXECUTABLE',
                               'build/src/athena')).resolve(strict=True)
     config = subprocess.check_output([str(exe), '-c'], text=True)
@@ -138,14 +269,15 @@ def run(**kwargs):
     scratch = tempfile.TemporaryDirectory(prefix='characteristic-bcs-')
     root = Path(os.environ.get('ATHENA_CHARACTERISTIC_RESULTS', scratch.name))
     root.mkdir(parents=True, exist_ok=True)
-    report = {'normal': [], 'checks': [], 'production_ready': False}
+    report = {'normal': [], 'checks': ['diagnostic_basis_and_subspace_invariance'],
+              'diagnostic_backgrounds': basis_checks, 'production_ready': False}
 
-    def case(name, ranks=1, restart=None, **settings):
+    def case(name, ranks=1, restart=None, input_overlay="", **settings):
         folder = root / name
         folder.mkdir(exist_ok=True)
         text, overrides = input_text(**settings)
         inp = folder / 'test.athinput'
-        inp.write_text(text)
+        inp.write_text(text+input_overlay)
         cmd = (launcher + ['-n', str(ranks)] if mpi else []) + [str(exe)]
         cmd += ['-i', str(inp)]
         if restart:
@@ -175,12 +307,16 @@ def run(**kwargs):
             idx = [2, 4, 3, 5, 6, 7, 9] if plane == 'y' else [2, 3, 4, 5, 6, 8, 9]
             signs = np.array([1, 1, -1, 1, 1, -1, 1]) if plane == 'y' else 1
             q0 = np.array([1, v, 0, 0, 1, .7, .3])
-            incident = np.max(abs((initial[:, idx]*signs-q0) @ left.T))
+            incident = characteristic_amplitude((initial[:, idx]*signs-q0) @ left.T,
+                                                speed)
             residual = (actual[:, idx]-ref[:, idx])*signs @ left.T
-            ratio = float(np.max(abs(residual))/incident)
+            ratio = float(characteristic_amplitude(residual, speed)/incident)
             assert ratio < .01, (label, ratio)
             report['normal'].append({'case': label, 'relative_amplitude': ratio})
             logger.info('%s: residual amplitude %.5g', label, ratio)
+
+    check_superfast_profile(case, root)
+    report['checks'].append('superfast_ghost_profile_and_internal_energy')
 
     settings = {'n': 32, 'plane': '2d', 'block': 16, 'problem/angle': .6,
                 'problem/transverse': .12, 'time/tlim': .5,
@@ -204,6 +340,7 @@ def run(**kwargs):
             actual = case(f'ranks{ranks}', ranks=ranks, **settings)
             np.testing.assert_allclose(actual, reference, rtol=0, atol=3e-12)
         report['checks'].append('MPI_1_2_4_ranks')
+    report['checks'] += check_equilibrium_outflow(case, root, mpi)
     (root/'summary.json').write_text(json.dumps(report, indent=2)+'\n')
     _passed = True
     scratch.cleanup()
