@@ -540,8 +540,21 @@ equilibrium-gradient exhaust nor a sponge is enabled. Local restart, mixed
 corner, forced-FOFC and finite-diffusion checks pass. Four-block evolutions on
 1, 2 and 4 MPI ranks have bitwise-identical native fields and clocks. These
 implementation checks and the transient pressure-deficit benchmark do not
-validate the failed reconnection case. The next fresh full-resolution control
-holds the diode exhausts fixed and changes only this upstream option.
+validate the failed reconnection case. A fresh full-resolution control held
+the diode exhausts fixed and changed only this upstream option. It improved
+the outlet flow through `6.5 t_A`, but again developed a lower-boundary throat
+and a large upward exhaust by `10 t_A`. Inward velocities 0.25, 0.5 and 1 unit
+inside the lower face reached `0.798`, `0.808` and `0.823 v_A`, despite positive
+net outward transport in the first active row. The run was stopped.
+
+The actual `5 t_A` checkpoint matches an independent primitive-Jacobian
+projection throughout the upstream ghosts and corners to roundoff. The full
+`10 t_A` checkpoint remains positive with normalized native divergence
+`5.12e-13`. Neither check establishes a successful physical boundary. Mass and
+total energy increased by 5.22% and 34.80% from their initial values, so restoring
+supply did not prevent attachment. Keep this option experimental. Further
+diagnosis must distinguish outlet/exterior-state effects from interior dynamics
+and insufficient current-sheet resolution before adding another boundary model.
 
 ## Validation sequence
 
