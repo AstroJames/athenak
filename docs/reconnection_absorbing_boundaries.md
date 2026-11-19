@@ -482,7 +482,26 @@ previous executable bitwise, as do enabled continuous and restarted evolutions.
 Short outflow/diode evolutions remain positive with ghost divergence at
 roundoff. The upstream reservoir targets, active cells, physical normal faces
 and native exhaust velocities remain unchanged by this additional fill. Its
-effect on the long reconnection run must be tested from fresh initial conditions.
+fresh full-resolution test nevertheless fails by `6.5 t_A`: incoming jets reach
+`1.32 v_A` at the lower outlet and `1.47 v_A` at the upper outlet. Their net
+outward active-row transport proxies are `-2.934` and `-2.074`, respectively.
+The original early stripe remains absent at `3 t_A`.
+
+The actual `5 t_A` checkpoint verifies both ghost repairs across all boundary
+blocks and corners: upstream ghost divergence is zero, downstream normalized
+ghost divergence is at most `7.85e-17`, and ghost-pressure errors are at roundoff.
+The full checkpoint and `6.5 t_A` fields remain finite and positive. These
+consistency checks therefore do not establish a physically acceptable outlet.
+The run was stopped and its outputs preserved.
+
+The strong lower jet appears first near the outlet at `5.8 t_A`, followed by
+inward propagation in the sampled rows. The upper jet grows strongly over
+`6.1–6.3 t_A`. Weaker interior backflow exists earlier, so these samples do not
+identify the initial trigger or prove reflection. The next fresh control uses
+the same executable and both repairs, changing only the two native x2 flags
+from outflow to diode. This tests the effect of copying incoming ghost momentum.
+Diode clipping alone neither guarantees outward Riemann mass flux nor provides
+an absorbing boundary. Its full reconnection validation remains pending.
 
 ## Validation sequence
 
