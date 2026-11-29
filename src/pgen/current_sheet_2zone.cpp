@@ -785,16 +785,24 @@ void ReconnectionHistory(HistoryData *data, Mesh *pm) {
 #else
   all = local;
 #endif
-  data->nhist = 7;
+  data->nhist = reconnection_frame::state.enabled ? 13 : 7;
   const char *labels[] = {"n_X",     "R_X_mean", "R_X_std", "R_X_max",
-                          "valid_X", "n_X_edge", "n_O"};
-  for (int n = 0; n < 7; ++n) {
+                          "valid_X", "n_X_edge", "n_O", "frame_y", "frame_vy",
+                          "tracked_x", "tracked_y", "tracked_lab_y", "track_valid"};
+  for (int n = 0; n < data->nhist; ++n) {
     data->label[n] = labels[n];
     data->hdata[n] = 0;
   }
   // The existing history writer MPI_SUMs: only rank zero contributes global
   // statistics.
   if (global_variable::my_rank != 0) return;
+  if (reconnection_frame::state.enabled) {
+    const auto &f = reconnection_frame::state;
+    data->hdata[7]=f.offset; data->hdata[8]=f.velocity;
+    data->hdata[9]=f.x; data->hdata[10]=f.last_lab_y-f.offset;
+    data->hdata[11]=f.last_lab_y;
+    data->hdata[12]=f.acquired && f.missing_since<0;
+  }
   std::vector<std::array<double, 4> > points, opoints;
   for (size_t n = 0; n < all.size(); n += 5) {
     auto &selected = all[n + 4] < 0 ? points : opoints;

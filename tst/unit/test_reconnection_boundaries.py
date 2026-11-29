@@ -421,6 +421,44 @@ def check_exhaust(arrays, diode=False, legacy=False):
         assert u[4, 5] > 0 and u[35, 5] < 0, "Outflow test must contain backflow"
 
 
+def check_quiet_event_schedule(executable, root, source):
+    """Empty log intervals must advance their clock without changing the state."""
+    source = source.replace('nlim = 0', 'nlim = 40')
+    source = source.replace('epsp = 0.2', 'epsp = 0.0')
+    states, clocks = [], []
+    cadence = .002
+    for enabled in (False, True):
+        directory = root/f'quiet_event_log_{enabled}'
+        directory.mkdir()
+        text = source
+        if enabled:
+            text += f'<output6>\nfile_type=log\ndt={cadence}\n'
+        (directory/'test.athinput').write_text(text)
+        with (directory/'run.log').open('w') as log:
+            subprocess.run([str(executable), '-i', 'test.athinput'], cwd=directory,
+                           stdout=log, stderr=subprocess.STDOUT, check=True, timeout=30)
+        raw, arrays = read_restart(sorted((directory/'rst').glob('*.rst'))[-1])
+        states.append([a.copy() for a in arrays])
+        offset = raw.index(b'<par_end>')+10+8+72+2*76
+        clocks.append(struct.unpack_from('=ddi', raw, offset))
+        assert clocks[-1][2] == 40 and clocks[-1][0] > 3*cadence
+        if enabled:
+            lines = (directory/'boundary.log').read_text().splitlines()
+            assert len(lines) == 2 and all(line.startswith('#') for line in lines)
+            header = raw[:raw.index(b'<par_end>')].decode()
+            block = header.split('<output6>', 1)[1].split('<', 1)[0]
+            fields = dict(line.split('=', 1) for line in block.splitlines()
+                          if '=' in line)
+            fields = {key.strip(): value.split('#')[0].strip()
+                      for key, value in fields.items()}
+            last_time = float(fields['last_time'])
+            # Finalize advances the log schedule once more before the restart.
+            assert clocks[-1][0] <= last_time <= clocks[-1][0]+1.001*cadence
+    assert clocks[0] == clocks[1]
+    for before, after in zip(*states):
+        np.testing.assert_array_equal(before, after)
+
+
 def main():
     executable = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="reconnection-bcs-") as name:
@@ -480,6 +518,8 @@ def main():
         check_upstream_default_disabled(executable, root, source,
                                         'characteristic_upstream')
         print('PASS: omitted/false characteristic option evolves bitwise identically')
+        check_quiet_event_schedule(executable, root, source)
+        print('PASS: quiet event-log clock advances without changing evolution')
 
 
 if __name__ == "__main__":
