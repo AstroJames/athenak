@@ -1,0 +1,114 @@
+# Historical comparison fixture; see README.md for newer production settings.
+# Build: cmake -DPROBLEM=current_sheet_2zone ...
+# Moving window with the original boundary-flux treatment and corrected force differencing.
+# Physical parameters and output cadence match the completed Trillium run
+# 32_common_flux_equilibrium_20tA (job 2920886). Start fresh.
+# Upstream: validated characteristic reservoir and consistent ghost continuation.
+# Downstream: original characteristic boundary-flux treatment and consistent ghost continuation.
+# Plasma, solver and cadence match the accepted fixed-window campaign.
+# Native diffusion, FOFC, corner electric fields and CT remain enabled.
+# L=12, B0=v_A=1.41421356, S=1e6, Pm=1, t_A=8.48528138847714.
+# 201 state/Jz/history outputs at 0.1 t_A; restarts every 5 t_A.
+# CBC transport: cbc_flux.rank*.txt, cumulative within each process segment.
+# Supported: uniform 2D Newtonian ideal-EOS MHD, RK3, no scalars, nghost>=4,
+# native y outflow, no y characteristic ghosts.
+# See docs/reconnection_moving_frame.md for current tests and limitations.
+
+<job>
+basename = harris_beta1_upstream
+
+<mesh>
+nghost = 4
+nx1 = 3072
+x1min = -6.0
+x1max = 6.0
+ix1_bc = outflow
+ox1_bc = outflow
+nx2 = 3072
+x2min = -6.0
+x2max = 6.0
+ix2_bc = outflow
+ox2_bc = outflow
+nx3 = 1
+x3min = -0.5
+x3max = 0.5
+ix3_bc = periodic
+ox3_bc = periodic
+
+<meshblock>
+nx1 = 64
+nx2 = 64
+nx3 = 1
+
+<time>
+evolution = dynamic
+integrator = rk3
+cfl_number = 0.4
+nlim = -1
+tlim = 169.70562776954282
+ndiag = 1000
+
+<mhd>
+eos = ideal
+gamma = 1.6666666666666667
+reconstruct = wenoz
+rsolver = hlld
+fofc = true
+# Keep the historical single-pass fallback for the initial matched comparison.
+fofc_max_iterations = 1
+resistivity = ohmic
+ohmic_resistivity = 1.697056272e-05
+viscosity = 1.697056272e-05
+
+<problem>
+# Translating y window. All plasma parameters match the fixed-window baseline.
+xframe = true
+xframe_interval = 8
+xframe_center_time = 0.02
+xframe_filter_time = 0.01
+# Local continuity radius and across-sheet width for replacement searches.
+xframe_radius = 0.25
+
+characteristic_flux_exhaust=true
+characteristic_flux_audit=true
+characteristic_flux_report_interval=1000
+characteristic_upstream = true
+consistent_exhaust = true
+consistent_upstream = true
+# .user.hst: X-point rate magnitudes (mean/population std/max), counts and validity.
+# .xpoints.csv / .opoints.csv: all resolved null coordinates at history cadence.
+# No isolated X: rate statistics are NaN, valid_X=0; never interpreted as shutdown.
+user_hist = true
+iprob = 3
+b0 = 1.41421356
+a0 = 0.05
+bg = 0.0
+p0 = 1.0
+epsp = 0.25
+t_switch = 0.0
+bc_mode = 4
+
+<output1>
+file_type = hst
+data_format = %24.16e
+dt = 0.84852813884771416
+
+<output2>
+file_type = bin
+variable = mhd_w_bcc
+id = state
+dt = 0.84852813884771416
+
+<output3>
+file_type = bin
+variable = mhd_jz
+id = jz
+dt = 0.84852813884771416
+
+<output4>
+file_type = rst
+dt = 42.426406942385704
+
+<output5>
+file_type=log
+dcycle=1000

@@ -1,0 +1,62 @@
+{
+  "S1e3_6144.athinput": {
+    "source": "lowS6144_20261129/S1e3/production.athinput",
+    "source_sha256": "81499be6eeaa52b07277ec7a2d73914773f47056da69db06c131edf263cbbab9",
+    "input_sha256": "484647adca2934efd36640c1e3ce79da2a000653dce1deafd8e1682f37200e01",
+    "removed_disabled_options": [
+      "mhd/boundary_stage_trace",
+      "mhd/exhaust_layer",
+      "mhd/viscosity_buffer_direction",
+      "problem/boundary_probe_only"
+    ],
+    "parameter_parity": "EXACT except removed disabled options"
+  },
+  "S1e4_6144.athinput": {
+    "source": "lowS6144_20261129/S1e4/production.athinput",
+    "source_sha256": "199a52e4aa55068ca994af36a60bf73223671b3a45590528e42b9bf905761d2f",
+    "input_sha256": "1b8e3e4018c26fa9e7834b02e702bd80d6658ed62207294778a1f259f5f6a90c",
+    "removed_disabled_options": [
+      "mhd/boundary_stage_trace",
+      "mhd/exhaust_layer",
+      "mhd/viscosity_buffer_direction",
+      "problem/boundary_probe_only"
+    ],
+    "parameter_parity": "EXACT except removed disabled options"
+  },
+  "S1e5_6144.athinput": {
+    "source": "lowS6144_20261129/S1e5/production.athinput",
+    "source_sha256": "767679364665f67ad1265442503bda81c4588bfae0b858cd1b35c6aad9f619ab",
+    "input_sha256": "c7d09b40cc3a2400bac52a84cbf24331c36094d0319317a0c070f3e267833798",
+    "removed_disabled_options": [
+      "mhd/boundary_stage_trace",
+      "mhd/exhaust_layer",
+      "mhd/viscosity_buffer_direction",
+      "problem/boundary_probe_only"
+    ],
+    "parameter_parity": "EXACT except removed disabled options"
+  },
+  "S1e6_12288.athinput": {
+    "source": "refresh_20261127/receipts/12k_revised_20261127/production.athinput",
+    "source_sha256": "eac6d9f69d1db07c32f13b14a0846b4f704d1f6fab4da4b5443034ff529a489c",
+    "input_sha256": "0eab4d4c763b5e3ecbcf1640f3fe8ce779ea10d4c7f9c8b2c4b218a681c7d856",
+    "removed_disabled_options": [
+      "mhd/boundary_stage_trace",
+      "mhd/exhaust_layer",
+      "mhd/viscosity_buffer_direction",
+      "problem/boundary_probe_only"
+    ],
+    "parameter_parity": "EXACT except removed disabled options"
+  },
+  "S1e6_24576.athinput": {
+    "source": "24k_revised_20261128/production.athinput",
+    "source_sha256": "7929c88b51040869da05c1a2744ba488a8f9f84d0ff338778c18e1c924e6493c",
+    "input_sha256": "b2d638b7757e2dfc8187e78575efa3a12d6f3ce3287f6a8e406bd0cd4e2a0027",
+    "removed_disabled_options": [
+      "mhd/boundary_stage_trace",
+      "mhd/exhaust_layer",
+      "mhd/viscosity_buffer_direction",
+      "problem/boundary_probe_only"
+    ],
+    "parameter_parity": "EXACT except removed disabled options"
+  }
+}

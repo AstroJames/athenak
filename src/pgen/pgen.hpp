@@ -52,6 +52,9 @@ class ProblemGenerator {
   UserSrctermFnPtr user_srcs_func=nullptr;
   UserRefinementFnPtr user_ref_func=nullptr;
   UserHistoryFnPtr user_hist_func=nullptr;
+  // Completed-step hook, before outputs. Return true after modifying conserved
+  // fields to request fresh ghosts, primitives and a CFL estimate.
+  bool (*user_step_func)(Mesh*, ParameterInput*) = nullptr;
 
   // predefined problem generator functions (default test suite)
   void Advection(ParameterInput *pin, const bool restart);

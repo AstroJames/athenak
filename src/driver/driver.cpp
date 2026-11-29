@@ -24,6 +24,7 @@
 #include "ion-neutral/ion-neutral.hpp"
 #include "radiation/radiation.hpp"
 #include "driver.hpp"
+#include "pgen/pgen.hpp"
 
 #if MPI_PARALLEL_ENABLED
 #include <mpi.h>
@@ -394,6 +395,12 @@ void Driver::Execute(Mesh *pmesh, ParameterInput *pin, Outputs *pout) {
       // increment time, ncycle, etc.
       pmesh->time = pmesh->time + pmesh->dt;
       pmesh->ncycle++;
+      if (pmesh->pgen->user_step_func && pmesh->pgen->user_step_func(pmesh, pin)) {
+        InitBoundaryValuesAndPrimitives(pmesh);
+        if (pmesh->pmb_pack->pmhd != nullptr) {
+          (void) pmesh->pmb_pack->pmhd->NewTimeStep(this, nexp_stages);
+        }
+      }
       nmb_updated_ += pmesh->nmb_total;
       npart_updated_ += pmesh->nprtcl_total;
       // load balancing efficiency

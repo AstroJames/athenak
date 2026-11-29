@@ -47,6 +47,7 @@
 #include "mhd/mhd.hpp"
 #include "driver/driver.hpp"
 #include "pgen.hpp"
+#include "reconnection_frame.hpp"
 
 namespace {
 
@@ -207,6 +208,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     ReconnectionFile() = pin->GetString("job", "basename") + ".xpoints.csv";
     user_hist_func = ReconnectionHistory;
   }
+  reconnection_frame::Init(pmy_mesh_, pin, restart);
+  if (reconnection_frame::state.enabled) user_step_func = reconnection_frame::Step;
   if (restart) return;
 
   Real x1size = pmy_mesh_->mesh_size.x1max - pmy_mesh_->mesh_size.x1min;
@@ -312,6 +315,11 @@ if (pmbp->pmhd != nullptr) {
   });  // <-- End of KOKKOS_LAMBDA
 }  // End initialization MHD variables
 
+if (reconnection_frame::state.enabled) {
+  reconnection_frame::TestPotentialField(pmy_mesh_);
+  reconnection_frame::Boost(pmy_mesh_, reconnection_frame::state.velocity -
+                                      reconnection_frame::state.lab_vy);
+}
 return;
 }
 
@@ -355,6 +363,8 @@ void CurrentSheet2ZoneBoundary(Mesh *pm) {
   Real a0 = cs2_bc.a0;
   Real bg = cs2_bc.bg;
   Real p0 = cs2_bc.p0;
+  const Real reservoir_vy = reconnection_frame::state.enabled ?
+      reconnection_frame::state.lab_vy-reconnection_frame::state.velocity : 0.0;
 
   // ── x1 boundaries ───────────────────────────────────────────────────────────
   // bc_mode 1: diode (outflow copy + clip inward momentum)
@@ -393,7 +403,7 @@ void CurrentSheet2ZoneBoundary(Mesh *pm) {
 
           u0(m,IDN,k,j,is-i-1) = d_eq;
           u0(m,IM1,k,j,is-i-1) = 0.0;
-          u0(m,IM2,k,j,is-i-1) = 0.0;
+          u0(m,IM2,k,j,is-i-1) = d_eq*reservoir_vy;
           u0(m,IM3,k,j,is-i-1) = 0.0;
           u0(m,IEN,k,j,is-i-1) = p_eq/gm1 + 0.5*SQR(by_eq) + 0.5*SQR(bg);
 
@@ -434,7 +444,7 @@ void CurrentSheet2ZoneBoundary(Mesh *pm) {
 
           u0(m,IDN,k,j,ie+i+1) = d_eq;
           u0(m,IM1,k,j,ie+i+1) = 0.0;
-          u0(m,IM2,k,j,ie+i+1) = 0.0;
+          u0(m,IM2,k,j,ie+i+1) = d_eq*reservoir_vy;
           u0(m,IM3,k,j,ie+i+1) = 0.0;
           u0(m,IEN,k,j,ie+i+1) = p_eq/gm1 + 0.5*SQR(by_eq) + 0.5*SQR(bg);
 
@@ -667,6 +677,8 @@ void CurrentSheet2ZoneReservoirEnergy(Mesh *pm) {
   const auto bz = pm->pmb_pack->pmhd->b0.x3f;
   const Real gm1 = pm->pmb_pack->pmhd->peos->eos_data.gamma - 1.0;
   const Real amp = cs2_bc.b0, a0 = cs2_bc.a0, p0 = cs2_bc.p0;
+  const bool moving_frame = reconnection_frame::state.enabled;
+  // Include the translated reservoir kinetic energy in a moving frame.
   // Zero reservoir momentum is unchanged by the mode-3 diode corner copy.
   // Separate kernels avoid reading staggered faces while another thread fills
   // them, and serialize the shared x1/x2 corner energy assignments in mode 2.
@@ -682,6 +694,9 @@ void CurrentSheet2ZoneReservoirEnergy(Mesh *pm) {
         const Real b2 = 0.5*(by(m,k,j,i) + by(m,k,j+1,i));
         const Real b3 = 0.5*(bz(m,k,j,i) + bz(m,k+1,j,i));
         u(m,IEN,k,j,i) = pressure/gm1 + 0.5*(SQR(b1) + SQR(b2) + SQR(b3));
+        if (moving_frame) u(m,IEN,k,j,i) +=
+            0.5*(SQR(u(m,IM1,k,j,i))+SQR(u(m,IM2,k,j,i))+SQR(u(m,IM3,k,j,i)))/
+            u(m,IDN,k,j,i);
       }
     }
   });
@@ -698,6 +713,9 @@ void CurrentSheet2ZoneReservoirEnergy(Mesh *pm) {
         const Real b2 = 0.5*(by(m,k,j,i) + by(m,k,j+1,i));
         const Real b3 = 0.5*(bz(m,k,j,i) + bz(m,k+1,j,i));
         u(m,IEN,k,j,i) = pressure/gm1 + 0.5*(SQR(b1) + SQR(b2) + SQR(b3));
+        if (moving_frame) u(m,IEN,k,j,i) +=
+            0.5*(SQR(u(m,IM1,k,j,i))+SQR(u(m,IM2,k,j,i))+SQR(u(m,IM3,k,j,i)))/
+            u(m,IDN,k,j,i);
       }
     }
   });

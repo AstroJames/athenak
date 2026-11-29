@@ -1,0 +1,144 @@
+# Fresh 6144-square X-frame run. Accepted characteristic boundary flux, plasma and controller.
+# Start acquisition at1t_A, after the central X dominates startup end nulls.
+# Frame response uses the accepted .05/.02 Alfven times from acquisition.
+# State/Jz/history every .02 t_A (1001 frames), restart every 1 t_A.
+
+<job>
+basename = harris_beta1_upstream
+
+<mesh>
+nghost = 4
+nx1 = 6144
+x1min = -6.0
+x1max = 6.0
+ix1_bc = outflow
+ox1_bc = outflow
+nx2 = 6144
+x2min = -6.0
+x2max = 6.0
+ix2_bc = outflow
+ox2_bc = outflow
+nx3 = 1
+x3min = -0.5
+x3max = 0.5
+ix3_bc = periodic
+ox3_bc = periodic
+
+<meshblock>
+nx1 = 128
+nx2 = 128
+nx3 = 1
+
+<time>
+evolution = dynamic
+integrator = rk3
+cfl_number = 0.4
+nlim = -1
+tlim = 169.70562776954282
+ndiag = 1000
+start_time = 0
+
+<mhd>
+eos = ideal
+gamma = 1.6666666666666667
+reconstruct = wenoz
+rsolver = hlld
+fofc = true
+fofc_max_iterations = 1
+resistivity = ohmic
+ohmic_resistivity = 0.016970562719999999
+viscosity = 0.016970562719999999
+dfloor = 1.17549e-38
+pfloor = 1.17549e-38
+tfloor = 1.17549e-38
+sfloor = 1.17549e-38
+nscalars = 0
+const_accel = 0
+ism_cooling = 0
+beam_source = 0
+rel_cooling = 0
+sn_driving = 0
+fofc_diagnostics = 0
+h_correction = 0
+
+<problem>
+xframe = true
+xframe_interval = 8
+xframe_center_time = 0.42426406942385708
+xframe_filter_time = 0.16970562776954282
+xframe_radius = 0.25
+characteristic_flux_exhaust = true
+characteristic_flux_audit = true
+characteristic_flux_report_interval = 1000
+characteristic_upstream = true
+consistent_exhaust = true
+consistent_upstream = true
+user_hist = true
+iprob = 3
+b0 = 1.41421356
+a0 = 0.05
+bg = 0.0
+p0 = 1.0
+epsp = 0.25
+t_switch = 0.0
+bc_mode = 4
+user_srcs = 0
+d0 = 1
+ng = 1
+kval = 1
+xframe_track = true
+xframe_speed_limit = 2.8284271200000002
+xframe_missing_limit = 0.84852813884771416
+xframe_start_time = 8.4852813884771408
+xframe_test_lab_vy = 0
+xframe_test_potential_field = 0
+xframe_initial_velocity = 0
+xframe_confirmation_time = 0.16970562776954279
+xframe_advantage = 0.05
+
+<output1>
+file_type = hst
+data_format = %24.16e
+dt = 0.16970562776954279
+ghost_zones = 0
+gid = -1
+user_hist_only = 0
+
+<output2>
+file_type = bin
+variable = mhd_w_bcc
+id = state
+dt = 0.16970562776954279
+ghost_zones = 0
+gid = -1
+data_format = %12.5e
+
+<output3>
+file_type = bin
+variable = mhd_jz
+id = jz
+dt = 0.16970562776954279
+ghost_zones = 0
+gid = -1
+data_format = %12.5e
+
+<output4>
+file_type = rst
+dt = 8.4852813884771408
+ghost_zones = 0
+gid = -1
+data_format = %12.5e
+
+<output5>
+file_type = log
+dcycle = 1000
+ghost_zones = 0
+gid = -1
+data_format = %12.5e
+
+<mesh_refinement>
+refinement = none
+
+<coord>
+special_rel = 0
+general_rel = 0

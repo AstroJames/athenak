@@ -3,6 +3,7 @@
 #ifndef UTILS_RECONNECTION_NULL_HPP_
 #define UTILS_RECONNECTION_NULL_HPP_
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -11,6 +12,93 @@
 // Bilinear, dimensionless-cell interpolant: a + b*u + c*v + d*u*v.
 // Corner order: bottom-left, bottom-right, top-left, top-right.
 namespace reconnection {
+// Candidates are (x, y, |Jz|, distance from the previous site), already
+// restricted to the sheet strip. Uniform eta makes the largest current the
+// largest non-ideal reconnection electric field in that strip. Resolve
+// roundoff ties by proximity, then coordinates, independently of MPI ordering.
+inline size_t DominantX(const std::vector<std::array<double, 4>> &points) {
+  if (points.empty()) return points.size();
+  double peak = 0;
+  for (const auto &p : points) peak = std::max(peak, p[2]);
+  const double tol = 64 * std::numeric_limits<double>::epsilon() * peak;
+  size_t best = points.size();
+  for (size_t n = 0; n < points.size(); ++n) {
+    if (points[n][2] < peak - tol) continue;
+    if (best == points.size() || points[n][3] < points[best][3] ||
+        (points[n][3] == points[best][3] && points[n] < points[best])) best = n;
+  }
+  return best;
+}
+
+struct MainXMemory {
+  double challenger_x = 0, challenger_lab_y = 0, challenger_since = -1;
+};
+
+// Retain the established reconnection site through brief remote current peaks.
+// Follow the closest local X by default. A clearly stronger replacement must
+// persist before handover; unrelated peaks do not reset a pending candidate.
+// Returns points.size() while a lost main site
+// has no confirmed replacement. All positions in memory are laboratory ones.
+inline size_t MainX(const std::vector<std::array<double, 4>> &points,
+                   bool acquired, double offset, double time, double radius,
+                   double confirmation_time, double advantage, MainXMemory &memory) {
+  const size_t global = DominantX(points);
+  if (points.empty() || !acquired) {
+    memory.challenger_since = -1;
+    return global;
+  }
+  size_t near = points.size(), challenger = global;
+  for (size_t n = 0; n < points.size(); ++n)
+    if (points[n][3] <= radius &&
+        (near == points.size() || points[n][3] < points[near][3] ||
+         (points[n][3] == points[near][3] && points[n] < points[near]))) near = n;
+  // Follow a pending candidate region through unrelated peak swaps. Resetting
+  // its timer whenever a different X briefly becomes strongest can prevent a
+  // persistently stronger main site from ever reclaiming the frame.
+  if (memory.challenger_since >= 0) {
+    std::vector<std::array<double, 4>> pending;
+    std::vector<size_t> indices;
+    for (size_t n = 0; n < points.size(); ++n)
+      if (std::hypot(points[n][0]-memory.challenger_x,
+                     points[n][1]+offset-memory.challenger_lab_y) <= radius) {
+        pending.push_back(points[n]); indices.push_back(n);
+      }
+    if (!pending.empty()) {
+      const size_t continuing = indices[DominantX(pending)];
+      if (near == points.size() ||
+          points[continuing][2] > (1+advantage)*points[near][2]) challenger = continuing;
+      else memory.challenger_since = -1;
+    } else memory.challenger_since = -1;
+  }
+  if (near != points.size() && points[challenger][2] <= (1+advantage)*points[near][2]) {
+    memory.challenger_since = -1;
+    return near;
+  }
+  const double x = points[challenger][0], lab_y = points[challenger][1]+offset;
+  if (memory.challenger_since < 0 ||
+      std::hypot(x-memory.challenger_x, lab_y-memory.challenger_lab_y) > radius)
+    memory.challenger_since = time;
+  memory.challenger_x = x;
+  memory.challenger_lab_y = lab_y;
+  if (time-memory.challenger_since >= confirmation_time) {
+    memory.challenger_since = -1;
+    return challenger;
+  }
+  return near;
+}
+
+// Limit frame acceleration in physical time, independently of candidate jumps
+// and the number of solver steps between controller updates. During ambiguous
+// identity intervals the inertial frame coasts at its existing velocity.
+inline double FrameVelocity(double velocity, double target, double elapsed,
+                            double filter_time, double acceleration_limit,
+                            bool settled) {
+  if (!settled || elapsed <= 0) return velocity;
+  const double change = -std::expm1(-elapsed/filter_time)*(target-velocity);
+  return velocity + std::clamp(change, -acceleration_limit*elapsed,
+                                       acceleration_limit*elapsed);
+}
+
 struct Bilinear {
   double a, b, c, d;
   explicit Bilinear(const double q[4])
