@@ -251,6 +251,8 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   if (mhd == nullptr || pmy_mesh_->three_d) {
     throw std::runtime_error("boundary_wave requires 1D/2D MHD");
   }
+  mhd->cbc_direct = pin->GetOrAddBoolean("problem", "cbc_direct", false);
+  mhd->cbc_audit = pin->GetOrAddBoolean("problem", "cbc_audit", false);
   pgen_final_func = SaveState;
   Packet wave{};
   wave.gamma = mhd->peos->eos_data.gamma;

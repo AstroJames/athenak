@@ -8,6 +8,7 @@
 //! \file mhd.hpp
 //  \brief definitions for MHD class
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
@@ -115,6 +116,13 @@ class MHD {
   MeshBoundaryValuesFC *pbval_b;
   MHDBoundaryFnPtr MHDBoundaryFunc[6];
 
+  // Characteristic common flux at the physical x2 exhausts.
+  // Transport totals cover this process segment and reset on restart.
+  bool cbc_direct = false, cbc_audit = false;
+  bool cbc_initialized = false, cbc_has_faces = false;
+  int cbc_report_interval = 1000;
+  DvceArray2D<Real> cbc_transport;
+  DvceArray2D<std::uint64_t> cbc_counts;
   mhd_boundary::BoundaryConfig characteristic_bc;
   DvceArray1D<int> characteristic_counts;
   DvceArray2D<Real> characteristic_transport;  // RK current/start, five conserved vars

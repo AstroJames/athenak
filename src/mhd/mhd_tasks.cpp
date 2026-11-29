@@ -28,6 +28,8 @@
 #include "mhd/mhd.hpp"
 #include "dyn_grmhd/dyn_grmhd.hpp"
 
+#include "mhd/reconnection_common_flux.hpp"
+
 namespace mhd {
 //----------------------------------------------------------------------------------------
 //! \fn void MHD::AssembleMHDTasks
@@ -192,6 +194,8 @@ TaskStatus MHD::Fluxes(Driver *pdrive, int stage) {
     CalculateFluxes<MHD_RSolver::hlle_gr>(pdrive, stage);
   }
 
+  reconnection_cbc::Apply(this, pmy_pack, pdrive);
+
   // Add viscous, resistive, heat-flux, etc fluxes
   if (pvisc != nullptr) {
     pvisc->IsotropicViscousFlux(w0, pvisc->nu_iso, peos->eos_data, uflx);
@@ -214,6 +218,8 @@ TaskStatus MHD::Fluxes(Driver *pdrive, int stage) {
       FOFC(pdrive, stage);
     }
   }
+
+  reconnection_cbc::Record(this, pmy_pack, pdrive, stage);
 
   return TaskStatus::complete;
 }

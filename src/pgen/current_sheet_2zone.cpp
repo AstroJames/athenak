@@ -80,6 +80,19 @@ std::string &ReconnectionFile() {
 //  \Sets initial conditions for single Harris current sheet
 
 void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
+  const bool characteristic_flux_exhaust =
+      pin->GetOrAddBoolean("problem", "characteristic_flux_exhaust", false);
+  const bool characteristic_flux_audit =
+      pin->GetOrAddBoolean("problem", "characteristic_flux_audit", false);
+  auto *cbc_mhd = pmy_mesh_->pmb_pack->pmhd;
+  if (cbc_mhd != nullptr) {
+    cbc_mhd->cbc_direct = characteristic_flux_exhaust;
+    cbc_mhd->cbc_audit = characteristic_flux_audit;
+    cbc_mhd->cbc_report_interval =
+        pin->GetOrAddInteger("problem", "characteristic_flux_report_interval", 1000);
+  } else if (characteristic_flux_exhaust || characteristic_flux_audit) {
+    throw std::runtime_error("Characteristic exhaust flux requires MHD");
+  }
   // read global parameters
   int iprob  = pin->GetInteger("problem", "iprob");
   Real d0 = pin->GetOrAddReal("problem", "d0", 1.0);
