@@ -129,7 +129,8 @@ class MHD {
   void FinishEMStageAudit(Driver*,int);
   bool use_electric_ct = false;   // true for charge-conserving face-centered E prototype
   // Opt-in Maxwell-wave CT for independently evolved cell-centered electric fields.
-  bool use_maxwell_edges = false;
+  bool use_maxwell_edges = false;  // native magnetic jumps (maxwell or gs_c)
+  bool use_gs_c = false;
   DvceFaceFld5D<Real> maxwell_face_e{"maxwell_face_e",1,2,1,1,1};
   DvceArray4D<bool> maxwell_fofc{"maxwell_fofc",1,1,1,1};
   void PrepareMaxwellEdgeData();

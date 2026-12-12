@@ -77,3 +77,30 @@ block/rank decomposition, donor fallback, naturally activated viscous fallback,
 and coupled energy/restart accounting. It deliberately fails on the old edge
 implementation. These tests do not establish dynamo saturation or stability
 for arbitrary nonlinear states.
+
+## Symmetric GS interpolation with native Maxwell jumps
+
+Set `<mhd>/resistive_edge=gs_c` to use a symmetric Gardiner–Stone (GS)
+transverse correction on the same uniform-grid cell-electric path. This
+experimental variant uses equal weights for both transverse slope candidates
+on each side. It does not select them by the sign of the mass flux. If U is
+the undamped electric mean on an incident face, the four GS corrections and
+face average reduce to
+
+```
+E_c = sum(four incident U)/2 - sum(four adjacent cell E_c)/4
+      + (B_r,Rq - B_r,Lq)/2 - (B_q,Rr - B_q,Lr)/2.
+```
+
+Here each face and each cell enters two candidate differences. Averaging the
+two choices gives one copy of each face and one negative copy of each cell
+in the summed corrections. The magnetic terms enter only through the native
+jumps above. In a plane-parallel state the redundant transverse means cancel
+the cell term. The ordinary LLF face field remains. With donor reconstruction
+the electric part is the four-cell mean, also used for forced fallback.
+
+The shared restrictions, first-order mask, edge exchange and CT update above
+apply to both native-jump variants. The default remains `gs07`. Pass
+`--edge gs_c` to the validation script for the symmetric variant, including
+an independent diagonal WENO-Z wave calculation that distinguishes this
+interpolation from `maxwell`.

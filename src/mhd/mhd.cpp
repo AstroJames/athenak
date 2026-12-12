@@ -91,8 +91,9 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
   use_electric_ct = pin->GetOrAddBoolean("mhd", "electric_ct", false);
   const std::string resistive_edge =
       pin->GetOrAddString("mhd", "resistive_edge", "gs07");
-  use_maxwell_edges = (resistive_edge == "maxwell");
-  if (resistive_edge != "gs07" && resistive_edge != "maxwell") {
+  use_gs_c = (resistive_edge == "gs_c");
+  use_maxwell_edges = (resistive_edge == "maxwell" || use_gs_c);
+  if (resistive_edge != "gs07" && !use_maxwell_edges) {
     std::cerr << "Unknown mhd/resistive_edge=" << resistive_edge << std::endl;
     std::exit(EXIT_FAILURE);
   }

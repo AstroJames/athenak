@@ -261,6 +261,56 @@ def dc_reference(modes, n, dt, steps, eta):
     return np.linalg.matrix_power(stages[-1], steps)@initial
 
 
+def gs_c_wave_error(state):
+    """Diagonal transverse wave reduced to one periodic phase coordinate i+j.
+
+    The two face B components are opposite, E has only a z component. Each
+    transverse GS slope contributes half the sum of its two candidate slopes.
+    Use full ARS explicit rows in the nonconducting limit (eta=1e20).
+    """
+    def left(a, b, c, d, e):
+        beta = np.array([13/12*(a-2*b+c)**2 + .25*(a-4*b+3*c)**2,
+                         13/12*(b-2*c+d)**2 + .25*(b-d)**2,
+                         13/12*(c-2*d+e)**2 + .25*(3*c-4*d+e)**2])
+        weights = np.array([1., 6., 3.])[:, None]*(1+((beta[0]-beta[2])/(beta+1e-42))**2)
+        poly = np.array([2*a-7*b+11*c, -b+5*c+2*d, 2*c+5*d-e])
+        return np.sum(weights*poly, axis=0)/(6*np.sum(weights, axis=0))
+
+    def pair(field):
+        stencil = [np.roll(field, k) for k in (3, 2, 1, 0, -1, -2)]
+        return left(*stencil[:5]), left(*stencil[:0:-1])
+
+    def rhs(y):
+        e, b = y
+        u, v = pair(e)
+        bl, br = pair(b)
+        face = .5*(u+v)
+        low = np.roll(face, 1)
+        slope_hi = .5*((face-e)+(low-np.roll(e, 1)))
+        # Low and high slopes must use cells on the corresponding side.
+        slope_lo = .5*((face-np.roll(e, 1))+(low-np.roll(e, 2)))
+        edge = .5*(face+low+slope_hi+slope_lo) - (br-bl)
+        cl, cr = pair(.5*(b+np.roll(b, -1)))
+        flux = .5*(cl+cr-v+u)
+        return n*np.array([2*(flux-np.roll(flux, -1)), edge-np.roll(edge, -1)])
+
+    n = state.shape[-1]
+    phase = .37+4*np.pi*(np.arange(n)+.5)/n
+    y = 1.e-6*np.array([np.zeros(n), np.cos(phase)])
+    rows = [(.5,), (11/18, 1/18), (5/6, -5/6, .5), (.25, 7/4, 3/4, -7/4)]
+    for _ in range(state.cycle):
+        stage, derivatives = y, []
+        for row in rows:
+            derivatives.append(rhs(stage))
+            stage = y+state.dt*sum(a*d for a, d in zip(row, derivatives))
+        y = stage
+    j, i = np.indices((n, n))
+    e, b = y[:, (i+j) % n]
+    return float(max(np.max(abs(state.cons[7, 0]-e)),
+                     np.max(abs(state.faces[0][0, :, :n]-b)),
+                     np.max(abs(state.faces[1][0, :n, :]+b)))/1.e-6)
+
+
 class Harness:
     def __init__(self, args):
         self.args = args
@@ -285,7 +335,7 @@ class Harness:
         common = {'job/basename': name, 'time/integrator': 'imex3_ars443',
                   'time/cfl_number': .3, 'time/nlim': 8, 'time/tlim': 100.,
                   'time/ndiag': 1, 'mesh/nghost': 4,
-                  'mhd/resistive_edge': 'maxwell', 'mhd/fofc_force': False,
+                  'mhd/resistive_edge': getattr(self.args, 'edge', 'maxwell'), 'mhd/fofc_force': False,
                   'output98/file_type': 'rst', 'output98/dcycle': 4,
                   'output98/dt': -1, 'output98/file_number': 0,
                   'output99/file_type': 'log', 'output99/dcycle': 1}
@@ -364,6 +414,11 @@ class Harness:
                 name = f'mode{dimension}_{method}'
                 initial, final = self.mode_case(name, dimension, modes, method)
                 records[name] = final
+                if (dimension == 2 and method == 'wenoz'
+                        and getattr(self.args, 'edge', 'maxwell') == 'gs_c'):
+                    err = gs_c_wave_error(final)
+                    assert err < 5e-10, err
+                    self.results.setdefault('mode_reference_errors', {})['gs_c_wenoz'] = err
                 assert final.divergence() < 2e-16
                 if method == 'dc':
                     predicted = dc_reference(modes, 16, final.dt, final.cycle, 1e20)
@@ -421,7 +476,7 @@ class Harness:
                   'mhd/resistivity': .001, 'time/nlim': 8, 'time/tlim': 100.}
         gs = self.run('oned_gs07', 'tests/rsrmhd_maxwell_ohm.athinput',
                       dict(common, **{'mhd/resistive_edge': 'gs07'}))
-        candidate = self.run('oned_maxwell', 'tests/rsrmhd_maxwell_ohm.athinput', common)
+        candidate = self.run('oned_'+getattr(self.args, 'edge', 'maxwell'), 'tests/rsrmhd_maxwell_ohm.athinput', common)
         return compare(gs, candidate, exact=True)
 
     def coupled(self):
@@ -500,6 +555,7 @@ def main():
     parser.add_argument('--source', type=Path, default=Path(__file__).resolve().parents[3])
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--baseline', type=Path)
+    parser.add_argument('--edge', choices=['maxwell', 'gs_c'], default='maxwell')
     parser.add_argument('--mpi', action='store_true')
     parser.add_argument('--always-mpi', action='store_true',
                         help='Launch even one-rank runs through the MPI wrapper')

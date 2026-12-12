@@ -91,6 +91,7 @@ void MHD::MaxwellCornerE(DvceEdgeFld4D<Real> &out) {
   const auto recon = recon_method;
   auto w = w0;
   auto flags = maxwell_fofc;
+  const bool gs_c = use_gs_c;
   auto f1 = maxwell_face_e.x1f, f2 = maxwell_face_e.x2f, f3 = maxwell_face_e.x3f;
   auto b = b0;
   auto e = out;
@@ -116,13 +117,13 @@ void MHD::MaxwellCornerE(DvceEdgeFld4D<Real> &out) {
             in.ks, in.ke+1, in.js, in.je+1, in.is, in.ie,
     KOKKOS_LAMBDA(int m, int k, int j, int i) {
       e.x1e(m,k,j,i) = MaxwellEdgeValue(w, flags, f2, f3, b.x2f, b.x3f,
-                                       m, k, j, i, 0, recon);
+                                       m, k, j, i, 0, recon, gs_c);
     });
     par_for("maxwell_corner_e2", DevExeSpace(), 0, nmb-1,
             in.ks, in.ke+1, in.js, in.je, in.is, in.ie+1,
     KOKKOS_LAMBDA(int m, int k, int j, int i) {
       e.x2e(m,k,j,i) = MaxwellEdgeValue(w, flags, f3, f1, b.x3f, b.x1f,
-                                       m, k, j, i, 1, recon);
+                                       m, k, j, i, 1, recon, gs_c);
     });
   } else {
     return;  // Native 1D CornerE remains the face-to-edge copy.
@@ -131,7 +132,7 @@ void MHD::MaxwellCornerE(DvceEdgeFld4D<Real> &out) {
           in.ks, in.ke, in.js, in.je+1, in.is, in.ie+1,
   KOKKOS_LAMBDA(int m, int k, int j, int i) {
     e.x3e(m,k,j,i) = MaxwellEdgeValue(w, flags, f1, f2, b.x1f, b.x2f,
-                                     m, k, j, i, 2, recon);
+                                     m, k, j, i, 2, recon, gs_c);
   });
 }
 
