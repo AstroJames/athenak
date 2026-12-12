@@ -46,7 +46,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
   int ks = indcs_.ks, ke = indcs_.ke;
   int ncells1 = indcs_.nx1 + 2*(indcs_.ng);
 
-  const bool causal_shear = relativistic_viscosity_data.enabled;
+  const bool causal_shear_ = relativistic_viscosity_data.enabled;
   int &nmhd_ = nmhd;
   int nvars = nmhd + nscalars;
   int nmb1 = pmy_pack->nmb_thispack - 1;
@@ -175,6 +175,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
     auto flx1 = flx1_;
     auto e31 = e31_;
     auto e21 = e21_;
+    const bool causal_shear = causal_shear_;
     const int phase = audit_phase;
     auto audited = audit1;
     auto use_hcorr = use_hcorr_;
@@ -303,6 +304,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
           auto flx2 = flx2_;
           auto e12 = e12_;
           auto e32 = e32_;
+          const bool causal_shear = causal_shear_;
           const int phase = audit_phase;
           auto audited = audit2;
           auto use_hcorr = use_hcorr_;
@@ -438,6 +440,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
           auto flx3 = flx3_;
           auto e23 = e23_;
           auto e13 = e13_;
+          const bool causal_shear = causal_shear_;
           const int phase = audit_phase;
           auto audited = audit3;
           auto use_hcorr = use_hcorr_;
