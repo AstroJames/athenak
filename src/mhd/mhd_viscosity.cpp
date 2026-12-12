@@ -39,6 +39,7 @@ int MHD::AddRelativisticViscousSource(const Real beta_dt) {
   const auto eos = peos->eos_data;
   const auto viscosity = relativistic_viscosity_data;
   const auto eta_data = resistivity_data;
+  const bool resistive = is_resistive_rel;
   const bool multi_d = pmy_pack->pmesh->multi_d;
   const bool three_d = pmy_pack->pmesh->three_d;
 
@@ -133,29 +134,56 @@ int MHD::AddRelativisticViscousSource(const Real beta_dt) {
                                              - pi_array(m, srrmhd::IVP23, km, j, i));
     }
 
-    const Real e1 = w(m, srrmhd::IRE1, k, j, i);
-    const Real e2 = w(m, srrmhd::IRE2, k, j, i);
-    const Real e3 = w(m, srrmhd::IRE3, k, j, i);
-    const Real b1 = bcc(m, IBX, k, j, i);
-    const Real b2 = bcc(m, IBY, k, j, i);
-    const Real b3 = bcc(m, IBZ, k, j, i);
-    const Real local_eta = srrmhd::EvaluateResistivity(
-        eta_data, rho, u1, u2, u3, e1, e2, e3, b1, b2, b3);
-    Real charge = half_idx1*(w(m, srrmhd::IRE1, k, j, ip)
-                                  - w(m, srrmhd::IRE1, k, j, im));
-    if (multi_d) {
-      charge += half_idx2*(w(m, srrmhd::IRE2, k, jp, i)
-                                - w(m, srrmhd::IRE2, k, jm, i));
-    }
-    if (three_d) {
-      charge += half_idx3*(w(m, srrmhd::IRE3, kp, j, i)
-                                - w(m, srrmhd::IRE3, km, j, i));
-    }
     srrmhd::FourVector four_force;
-    if (!srrmhd::ResistiveMatterFourForce(
-            charge, local_eta, u1, u2, u3, e1, e2, e3, b1, b2, b3, four_force)) {
-      ++sum_fail;
-      return;
+    srrmhd::IdealMagneticData ideal;
+    if (resistive) {
+      const Real e1 = w(m, srrmhd::IRE1, k, j, i);
+      const Real e2 = w(m, srrmhd::IRE2, k, j, i);
+      const Real e3 = w(m, srrmhd::IRE3, k, j, i);
+      const Real b1 = bcc(m, IBX, k, j, i);
+      const Real b2 = bcc(m, IBY, k, j, i);
+      const Real b3 = bcc(m, IBZ, k, j, i);
+      const Real local_eta = srrmhd::EvaluateResistivity(
+          eta_data, rho, u1, u2, u3, e1, e2, e3, b1, b2, b3);
+      Real charge = half_idx1*(w(m, srrmhd::IRE1, k, j, ip)
+                                    - w(m, srrmhd::IRE1, k, j, im));
+      if (multi_d) {
+        charge += half_idx2*(w(m, srrmhd::IRE2, k, jp, i)
+                                  - w(m, srrmhd::IRE2, k, jm, i));
+      }
+      if (three_d) {
+        charge += half_idx3*(w(m, srrmhd::IRE3, kp, j, i)
+                                  - w(m, srrmhd::IRE3, km, j, i));
+      }
+      if (!srrmhd::ResistiveMatterFourForce(
+              charge, local_eta, u1, u2, u3, e1, e2, e3, b1, b2, b3, four_force)) {
+        ++sum_fail;
+        return;
+      }
+    } else {
+      // Use the same centered stencil as the fluid gradients above. Only active
+      // directions have ghost zones. E at every point follows ideal Ohm's law.
+      const Real inv[3] = {half_idx1, half_idx2, half_idx3};
+      for (int n = 0; n < 3; ++n) ideal.b[n] = bcc(m, IBX+n, k, j, i);
+      for (int d = 0; d < (three_d ? 3 : (multi_d ? 2 : 1)); ++d) {
+        const int a = (d+1)%3, b = (d+2)%3;
+        for (int sign = -1; sign <= 1; sign += 2) {
+          const int x = i + (d == 0 ? sign : 0);
+          const int y = j + (d == 1 ? sign : 0);
+          const int z = k + (d == 2 ? sign : 0);
+          Real field[3], electric[3];
+          for (int n = 0; n < 3; ++n) field[n] = bcc(m, IBX+n, z, y, x);
+          srrmhd::IdealElectricField(w(m, IVX, z, y, x), w(m, IVY, z, y, x),
+              w(m, IVZ, z, y, x), field[0], field[1], field[2],
+              electric[0], electric[1], electric[2]);
+          const Real weight = sign*inv[d];
+          ideal.charge += weight*electric[d];
+          ideal.curl_b[b] += weight*field[a];
+          ideal.curl_b[a] -= weight*field[b];
+          ideal.curl_e[b] += weight*electric[a];
+          ideal.curl_e[a] -= weight*electric[b];
+        }
+      }
     }
     srrmhd::FourVector acceleration;
     srrmhd::ShearStress sigma;
@@ -163,7 +191,7 @@ int MHD::AddRelativisticViscousSource(const Real beta_dt) {
     if (!srrmhd::SolveShearAcceleration(
             u1, u2, u3, pressure, enthalpy_density, eos.gamma,
             dynamic_viscosity, viscosity.tau, pi, gradient, four_force,
-            acceleration, sigma)) {
+            acceleration, sigma, resistive ? nullptr : &ideal)) {
       ++sum_fail;
       return;
     }
@@ -190,7 +218,7 @@ int MHD::AddRelativisticViscousSource(const Real beta_dt) {
 //----------------------------------------------------------------------------------------
 //! \brief Add directional LLF transport of P^(ij) and viscous T^(d nu) fluxes.
 //!
-//! The base resistive-SRMHD LLF solver uses the light speed and omits pi from both its
+//! Both causal SRMHD LLF paths use the light speed and omit pi from the
 //! state and physical flux.  Adding 0.5*(F_pi,L+F_pi,R-[U_pi,R-U_pi,L]) therefore gives
 //! exactly the missing LLF contribution to total momentum and energy.  The conservative
 //! shear variables use advective physical flux v^d P^(ij) with the same causal bound.
@@ -212,10 +240,11 @@ void MHD::CalculateViscousFluxes() {
   auto flux = uflx.x1f;
   auto pi_flux = visc_flx.x1f;
 
-  // The Maxwell-edge fallback retains FOFC flags in a one-cell halo.  Its
-  // viscous predictor must use the same face fluxes as the neighboring owner
-  // cells; otherwise shared edges can select different reconstruction orders.
-  const int halo = (use_maxwell_edges && use_fofc && pmy_pack->pmesh->multi_d) ? 1 : 0;
+  // The ideal viscous and native-jump predictors flag cells on either side
+  // of a block boundary. Include the viscous fluxes for their one-cell halo.
+  const bool predictor_halo = !is_resistive_rel ||
+                              (use_maxwell_edges && pmy_pack->pmesh->multi_d);
+  const int halo = (predictor_halo && use_fofc) ? 1 : 0;
   const int il = is-halo, iu = ie+halo;
   const int jl = pmy_pack->pmesh->multi_d ? js-halo : js;
   const int ju = pmy_pack->pmesh->multi_d ? je+halo : je;

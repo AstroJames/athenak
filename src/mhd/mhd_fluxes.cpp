@@ -46,6 +46,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
   int ks = indcs_.ks, ke = indcs_.ke;
   int ncells1 = indcs_.nx1 + 2*(indcs_.ng);
 
+  const bool causal_shear = relativistic_viscosity_data.enabled;
   int &nmhd_ = nmhd;
   int nvars = nmhd + nscalars;
   int nmb1 = pmy_pack->nmb_thispack - 1;
@@ -190,7 +191,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
       HLLD(member,eos,indcs,size,coord,m,k,j,il,iu,IVX,wl,wr,bl,br,bx,flx1,e31,e21,
            use_hcorr,eta2,eta3);
     } else if constexpr (rsolver_method_ == MHD_RSolver::llf_sr) {
-      LLF_SR(member,eos,indcs,size,coord,m,k,j,il,iu,IVX,wl,wr,bl,br,bx,flx1,e31,e21);
+      LLF_SR(member,eos,indcs,size,coord,m,k,j,il,iu,IVX,wl,wr,bl,br,bx,flx1,e31,e21,causal_shear);
     } else if constexpr (rsolver_method_ == MHD_RSolver::hlle_sr) {
       HLLE_SR(member,eos,indcs,size,coord,m,k,j,il,iu,IVX,wl,wr,bl,br,bx,flx1,e31,e21);
     } else if constexpr (rsolver_method_ == MHD_RSolver::llf_srr) {
@@ -323,7 +324,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
                     use_hcorr,eta3,eta1);
           } else if constexpr (rsolver_method_ == MHD_RSolver::llf_sr) {
             LLF_SR(member,eos,indcs,size,coord,
-                    m,k,j,is-1,ie+1,IVY,wl,wr,bl,br,by,flx2,e12,e32);
+                    m,k,j,is-1,ie+1,IVY,wl,wr,bl,br,by,flx2,e12,e32,causal_shear);
           } else if constexpr (rsolver_method_ == MHD_RSolver::hlle_sr) {
             HLLE_SR(member,eos,indcs,size,coord,
                     m,k,j,is-1,ie+1,IVY,wl,wr,bl,br,by,flx2,e12,e32);
@@ -458,7 +459,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
                     use_hcorr,eta1,eta2);
           } else if constexpr (rsolver_method_ == MHD_RSolver::llf_sr) {
             LLF_SR(member,eos,indcs,size,coord,
-                    m,k,j,is-1,ie+1,IVZ,wl,wr,bl,br,bz,flx3,e23,e13);
+                    m,k,j,is-1,ie+1,IVZ,wl,wr,bl,br,bz,flx3,e23,e13,causal_shear);
           } else if constexpr (rsolver_method_ == MHD_RSolver::hlle_sr) {
             HLLE_SR(member,eos,indcs,size,coord,
                     m,k,j,is-1,ie+1,IVZ,wl,wr,bl,br,bz,flx3,e23,e13);

@@ -30,8 +30,8 @@ namespace mhd {
 //! triggered (without estimating updated conserved variables).
 
 void MHD::FOFC(Driver *pdriver, int stage) {
-  if (is_resistive_rel) {
-    FOFCResistive(pdriver, stage);
+  if (HasRelativisticRelaxation()) {
+    FOFCRelativisticRelaxation(pdriver, stage);
     return;
   }
   auto &indcs = pmy_pack->pmesh->mb_indcs;
@@ -497,14 +497,41 @@ void MHD::FOFC(Driver *pdriver, int stage) {
 }
 
 //----------------------------------------------------------------------------------------
-//! \brief FOFC for dynamic resistive SRMHD, including Israel--Stewart shear.
-//!
-//! The resistive system evolves E as part of the cell-centered conserved state and uses
-//! face electric fields for constrained transport of B.  A corrected face must therefore
-//! replace the fluid, electric, magnetic-CT, and (when enabled) conservative-shear fluxes
-//! as one consistent first-order LLF state.
+//! \brief Rotate a donor state to the local face basis. Use the same normal B on
+//! both sides when computing the ideal E. Resistive E is an independent variable.
+KOKKOS_INLINE_FUNCTION
+static srrmhd::SRRMHDPrim1D RelaxationDonor(
+    const DvceArray5D<Real> &w, const DvceArray5D<Real> &bcc, const Real bn,
+    const bool resistive, const int axis, const int m, const int k, const int j,
+    const int i) {
+  const int y = (axis+1)%3, z = (axis+2)%3;
+  srrmhd::SRRMHDPrim1D state;
+  state.d = w(m, IDN, k, j, i);
+  state.e = w(m, IEN, k, j, i);
+  state.vx = w(m, IVX+axis, k, j, i);
+  state.vy = w(m, IVX+y, k, j, i);
+  state.vz = w(m, IVX+z, k, j, i);
+  state.bx = bn;
+  state.by = bcc(m, IBX+y, k, j, i);
+  state.bz = bcc(m, IBX+z, k, j, i);
+  if (resistive) {
+    state.ex = w(m, srrmhd::IRE1+axis, k, j, i);
+    state.ey = w(m, srrmhd::IRE1+y, k, j, i);
+    state.ez = w(m, srrmhd::IRE1+z, k, j, i);
+  } else {
+    srrmhd::IdealElectricField(state.vx, state.vy, state.vz,
+                               state.bx, state.by, state.bz, state.ex, state.ey, state.ez);
+  }
+  return state;
+}
 
-void MHD::FOFCResistive(Driver *pdriver, int stage) {
+//----------------------------------------------------------------------------------------
+//! \brief FOFC for SRMHD with Ohmic and/or Israel--Stewart relaxation.
+//!
+//! Both systems use a unit LLF bound. Replace the fluid and magnetic-CT fluxes,
+//! plus whichever of the electric and shear fluxes are evolved, in one operation.
+
+void MHD::FOFCRelativisticRelaxation(Driver *pdriver, int stage) {
   auto &indcs = pmy_pack->pmesh->mb_indcs;
   const int is = indcs.is, ie = indcs.ie;
   const int js = indcs.js, je = indcs.je;
@@ -547,13 +574,15 @@ void MHD::FOFCResistive(Driver *pdriver, int stage) {
     ku = ke+1;
   }
 
+  const bool resistive = is_resistive_rel;
+  const int nstate = nmhd;
   // Provisional explicit RK update used only to decide where fallback is required.
   par_for("FOFC-SRRMHD-newu", DevExeSpace(), 0, nmb-1, kl, ku, jl, ju, il, iu,
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
     const Real dtodx1 = beta_dt/size.d_view(m).dx1;
     const Real dtodx2 = beta_dt/size.d_view(m).dx2;
     const Real dtodx3 = beta_dt/size.d_view(m).dx3;
-    for (int n = 0; n < srrmhd::NSRRMHD; ++n) {
+    for (int n = 0; n < nstate; ++n) {
       Real divf = dtodx1*(flx1(m,n,k,j,i+1) - flx1(m,n,k,j,i));
       if (multi_d) {
         divf += dtodx2*(flx2(m,n,k,j+1,i) - flx2(m,n,k,j,i));
@@ -631,9 +660,9 @@ void MHD::FOFCResistive(Driver *pdriver, int stage) {
       state.my = utest_(m,IM2,k,j,i);
       state.mz = utest_(m,IM3,k,j,i);
       state.e = utest_(m,IEN,k,j,i);
-      state.ex = utest_(m,srrmhd::IRE1,k,j,i);
-      state.ey = utest_(m,srrmhd::IRE2,k,j,i);
-      state.ez = utest_(m,srrmhd::IRE3,k,j,i);
+      state.ex = resistive ? utest_(m,srrmhd::IRE1,k,j,i) : 0.0;
+      state.ey = resistive ? utest_(m,srrmhd::IRE2,k,j,i) : 0.0;
+      state.ez = resistive ? utest_(m,srrmhd::IRE3,k,j,i) : 0.0;
       state.bx = bcctest_(m,IBX,k,j,i);
       state.by = bcctest_(m,IBY,k,j,i);
       state.bz = bcctest_(m,IBZ,k,j,i);
@@ -664,7 +693,7 @@ void MHD::FOFCResistive(Driver *pdriver, int stage) {
         int iterations = 0;
         const bool success = srrmhd::SingleC2P_IdealSRRMHDImplicitViscous(
             state, eos, state.ex, state.ey, state.ez, 0.0, pi, pi, 0.0, 1.0e30,
-            true, guess, recovered, recovered_pi, iterations);
+            true, guess, recovered, recovered_pi, iterations, !resistive);
         const Real lor = sqrt(1.0 + SQR(recovered.vx) + SQR(recovered.vy)
                               + SQR(recovered.vz));
         bad = !success || !isfinite(recovered.d) || !isfinite(recovered.e)
@@ -700,25 +729,18 @@ void MHD::FOFCResistive(Driver *pdriver, int stage) {
   par_for("FOFC-SRRMHD-x1", DevExeSpace(), 0, nmb-1, kl, ku, jl, ju, is, ie+1,
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
     if (!(fofc_(m,k,j,i-1) || fofc_(m,k,j,i))) return;
-    srrmhd::SRRMHDPrim1D wl, wr;
-    wl.d=w0_(m,IDN,k,j,i-1); wl.vx=w0_(m,IVX,k,j,i-1);
-    wl.vy=w0_(m,IVY,k,j,i-1); wl.vz=w0_(m,IVZ,k,j,i-1);
-    wl.e=w0_(m,IEN,k,j,i-1); wl.ex=w0_(m,srrmhd::IRE1,k,j,i-1);
-    wl.ey=w0_(m,srrmhd::IRE2,k,j,i-1); wl.ez=w0_(m,srrmhd::IRE3,k,j,i-1);
-    wl.bx=b0_.x1f(m,k,j,i); wl.by=bcc0_(m,IBY,k,j,i-1);
-    wl.bz=bcc0_(m,IBZ,k,j,i-1);
-    wr.d=w0_(m,IDN,k,j,i); wr.vx=w0_(m,IVX,k,j,i);
-    wr.vy=w0_(m,IVY,k,j,i); wr.vz=w0_(m,IVZ,k,j,i);
-    wr.e=w0_(m,IEN,k,j,i); wr.ex=w0_(m,srrmhd::IRE1,k,j,i);
-    wr.ey=w0_(m,srrmhd::IRE2,k,j,i); wr.ez=w0_(m,srrmhd::IRE3,k,j,i);
-    wr.bx=b0_.x1f(m,k,j,i); wr.by=bcc0_(m,IBY,k,j,i);
-    wr.bz=bcc0_(m,IBZ,k,j,i);
+    const Real bn = b0_.x1f(m,k,j,i);
+    const auto wl = RelaxationDonor(w0_, bcc0_, bn, resistive, 0, m,k,j,i-1);
+    const auto wr = RelaxationDonor(w0_, bcc0_, bn, resistive, 0, m,k,j,i);
     srrmhd::SRRMHDCons1D flux;
     SingleStateLLF_SRRMHD(wl,wr,eos,flux);
     flx1(m,IDN,k,j,i)=flux.d; flx1(m,IM1,k,j,i)=flux.mx;
     flx1(m,IM2,k,j,i)=flux.my; flx1(m,IM3,k,j,i)=flux.mz;
-    flx1(m,IEN,k,j,i)=flux.e; flx1(m,srrmhd::IRE1,k,j,i)=flux.ex;
-    flx1(m,srrmhd::IRE2,k,j,i)=flux.ey; flx1(m,srrmhd::IRE3,k,j,i)=flux.ez;
+    flx1(m,IEN,k,j,i)=flux.e;
+    if (resistive) {
+      flx1(m,srrmhd::IRE1,k,j,i)=flux.ex;
+      flx1(m,srrmhd::IRE2,k,j,i)=flux.ey; flx1(m,srrmhd::IRE3,k,j,i)=flux.ez;
+    }
     e3x1_(m,k,j,i)=-flux.by; e2x1_(m,k,j,i)=flux.bz;
     if (viscosity) {
       srrmhd::ShearStress pl, pr;
@@ -747,25 +769,18 @@ void MHD::FOFCResistive(Driver *pdriver, int stage) {
     par_for("FOFC-SRRMHD-x2", DevExeSpace(), 0, nmb-1, kl, ku, js, je+1, il, iu,
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
       if (!(fofc_(m,k,j-1,i) || fofc_(m,k,j,i))) return;
-      srrmhd::SRRMHDPrim1D wl, wr;
-      wl.d=w0_(m,IDN,k,j-1,i); wl.vx=w0_(m,IVY,k,j-1,i);
-      wl.vy=w0_(m,IVZ,k,j-1,i); wl.vz=w0_(m,IVX,k,j-1,i);
-      wl.e=w0_(m,IEN,k,j-1,i); wl.ex=w0_(m,srrmhd::IRE2,k,j-1,i);
-      wl.ey=w0_(m,srrmhd::IRE3,k,j-1,i); wl.ez=w0_(m,srrmhd::IRE1,k,j-1,i);
-      wl.bx=b0_.x2f(m,k,j,i); wl.by=bcc0_(m,IBZ,k,j-1,i);
-      wl.bz=bcc0_(m,IBX,k,j-1,i);
-      wr.d=w0_(m,IDN,k,j,i); wr.vx=w0_(m,IVY,k,j,i);
-      wr.vy=w0_(m,IVZ,k,j,i); wr.vz=w0_(m,IVX,k,j,i);
-      wr.e=w0_(m,IEN,k,j,i); wr.ex=w0_(m,srrmhd::IRE2,k,j,i);
-      wr.ey=w0_(m,srrmhd::IRE3,k,j,i); wr.ez=w0_(m,srrmhd::IRE1,k,j,i);
-      wr.bx=b0_.x2f(m,k,j,i); wr.by=bcc0_(m,IBZ,k,j,i);
-      wr.bz=bcc0_(m,IBX,k,j,i);
+      const Real bn = b0_.x2f(m,k,j,i);
+      const auto wl = RelaxationDonor(w0_, bcc0_, bn, resistive, 1, m,k,j-1,i);
+      const auto wr = RelaxationDonor(w0_, bcc0_, bn, resistive, 1, m,k,j,i);
       srrmhd::SRRMHDCons1D flux;
       SingleStateLLF_SRRMHD(wl,wr,eos,flux);
       flx2(m,IDN,k,j,i)=flux.d; flx2(m,IM2,k,j,i)=flux.mx;
       flx2(m,IM3,k,j,i)=flux.my; flx2(m,IM1,k,j,i)=flux.mz;
-      flx2(m,IEN,k,j,i)=flux.e; flx2(m,srrmhd::IRE2,k,j,i)=flux.ex;
-      flx2(m,srrmhd::IRE3,k,j,i)=flux.ey; flx2(m,srrmhd::IRE1,k,j,i)=flux.ez;
+      flx2(m,IEN,k,j,i)=flux.e;
+      if (resistive) {
+        flx2(m,srrmhd::IRE2,k,j,i)=flux.ex;
+        flx2(m,srrmhd::IRE3,k,j,i)=flux.ey; flx2(m,srrmhd::IRE1,k,j,i)=flux.ez;
+      }
       e1x2_(m,k,j,i)=-flux.by; e3x2_(m,k,j,i)=flux.bz;
       if (viscosity) {
         srrmhd::ShearStress pl, pr;
@@ -795,25 +810,18 @@ void MHD::FOFCResistive(Driver *pdriver, int stage) {
     par_for("FOFC-SRRMHD-x3", DevExeSpace(), 0, nmb-1, ks, ke+1, jl, ju, il, iu,
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
       if (!(fofc_(m,k-1,j,i) || fofc_(m,k,j,i))) return;
-      srrmhd::SRRMHDPrim1D wl, wr;
-      wl.d=w0_(m,IDN,k-1,j,i); wl.vx=w0_(m,IVZ,k-1,j,i);
-      wl.vy=w0_(m,IVX,k-1,j,i); wl.vz=w0_(m,IVY,k-1,j,i);
-      wl.e=w0_(m,IEN,k-1,j,i); wl.ex=w0_(m,srrmhd::IRE3,k-1,j,i);
-      wl.ey=w0_(m,srrmhd::IRE1,k-1,j,i); wl.ez=w0_(m,srrmhd::IRE2,k-1,j,i);
-      wl.bx=b0_.x3f(m,k,j,i); wl.by=bcc0_(m,IBX,k-1,j,i);
-      wl.bz=bcc0_(m,IBY,k-1,j,i);
-      wr.d=w0_(m,IDN,k,j,i); wr.vx=w0_(m,IVZ,k,j,i);
-      wr.vy=w0_(m,IVX,k,j,i); wr.vz=w0_(m,IVY,k,j,i);
-      wr.e=w0_(m,IEN,k,j,i); wr.ex=w0_(m,srrmhd::IRE3,k,j,i);
-      wr.ey=w0_(m,srrmhd::IRE1,k,j,i); wr.ez=w0_(m,srrmhd::IRE2,k,j,i);
-      wr.bx=b0_.x3f(m,k,j,i); wr.by=bcc0_(m,IBX,k,j,i);
-      wr.bz=bcc0_(m,IBY,k,j,i);
+      const Real bn = b0_.x3f(m,k,j,i);
+      const auto wl = RelaxationDonor(w0_, bcc0_, bn, resistive, 2, m,k-1,j,i);
+      const auto wr = RelaxationDonor(w0_, bcc0_, bn, resistive, 2, m,k,j,i);
       srrmhd::SRRMHDCons1D flux;
       SingleStateLLF_SRRMHD(wl,wr,eos,flux);
       flx3(m,IDN,k,j,i)=flux.d; flx3(m,IM3,k,j,i)=flux.mx;
       flx3(m,IM1,k,j,i)=flux.my; flx3(m,IM2,k,j,i)=flux.mz;
-      flx3(m,IEN,k,j,i)=flux.e; flx3(m,srrmhd::IRE3,k,j,i)=flux.ex;
-      flx3(m,srrmhd::IRE1,k,j,i)=flux.ey; flx3(m,srrmhd::IRE2,k,j,i)=flux.ez;
+      flx3(m,IEN,k,j,i)=flux.e;
+      if (resistive) {
+        flx3(m,srrmhd::IRE3,k,j,i)=flux.ex;
+        flx3(m,srrmhd::IRE1,k,j,i)=flux.ey; flx3(m,srrmhd::IRE2,k,j,i)=flux.ez;
+      }
       e2x3_(m,k,j,i)=-flux.by; e1x3_(m,k,j,i)=flux.bz;
       if (viscosity) {
         srrmhd::ShearStress pl, pr;

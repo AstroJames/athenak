@@ -799,7 +799,7 @@ void SRRMHDDecayingTurbulenceFinal(ParameterInput *pin, Mesh *pm) {
                 state_file << " " << u(m,n,k,j,i);
               }
               for (int n=0; n<srrmhd::NVISC; ++n) {
-                state_file << " " << visc_u(m,n,k,j,i);
+                state_file << " " << (viscosity ? visc_u(m,n,k,j,i) : 0.0);
               }
               state_file << " " << b1f(m,k,j,i)
                          << " " << b2f(m,k,j,i)
@@ -808,10 +808,16 @@ void SRRMHDDecayingTurbulenceFinal(ParameterInput *pin, Mesh *pm) {
                 state_file << " " << e1f(m,k,j,i)
                            << " " << e2f(m,k,j,i)
                            << " " << e3f(m,k,j,i);
-              } else {
+              } else if (pmhd->is_resistive_rel) {
                 state_file << " " << u(m,srrmhd::IRE1,k,j,i)
                            << " " << u(m,srrmhd::IRE2,k,j,i)
                            << " " << u(m,srrmhd::IRE3,k,j,i);
+              } else {
+                Real ex, ey, ez;
+                srrmhd::IdealElectricField(
+                    w(m,IVX,k,j,i), w(m,IVY,k,j,i), w(m,IVZ,k,j,i),
+                    bcc(m,IBX,k,j,i), bcc(m,IBY,k,j,i), bcc(m,IBZ,k,j,i), ex, ey, ez);
+                state_file << " " << ex << " " << ey << " " << ez;
               }
               for (int n=0; n<3; ++n) {
                 state_file << " " << force(m,n,k,j,i);

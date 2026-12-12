@@ -144,46 +144,40 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
         pin->GetString("job", "basename") + "-ct-budget.dat");
     if (ct_budget_stride < 1) std::exit(EXIT_FAILURE);
   }
-  if (relativistic_viscosity_data.enabled && !is_resistive_rel) {
-    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-              << std::endl << "<mhd>/relativistic_viscosity=true requires "
-              << "<mhd>/resistive_rel=true" << std::endl;
-    std::exit(EXIT_FAILURE);
-  }
   if (use_electric_ct && !is_resistive_rel) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
               << std::endl << "<mhd>/electric_ct=true requires "
               << "<mhd>/resistive_rel=true" << std::endl;
     std::exit(EXIT_FAILURE);
   }
-  if (is_resistive_rel) {
+  if (HasRelativisticRelaxation()) {
     if (!(pmy_pack->pcoord->is_special_relativistic)) {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                << std::endl << "<mhd>/resistive_rel=true requires "
+                << std::endl << "SRMHD relaxation requires "
                 << "<coord>/special_rel=true" << std::endl;
       std::exit(EXIT_FAILURE);
     }
     if (eqn_of_state.compare("ideal") != 0) {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                << std::endl << "Resistive SRMHD currently requires <mhd>/eos=ideal"
+                << std::endl << "SRMHD relaxation currently requires <mhd>/eos=ideal"
                 << std::endl;
       std::exit(EXIT_FAILURE);
     }
     if (pmy_pack->pmesh->multilevel) {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                << std::endl << "Resistive SRMHD does not yet support SMR or AMR"
+                << std::endl << "SRMHD relaxation does not yet support SMR or AMR"
                 << std::endl;
       std::exit(EXIT_FAILURE);
     }
     if (pin->DoesBlockExist("ion-neutral")) {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                << std::endl << "Resistive SRMHD cannot yet be combined with "
+                << std::endl << "SRMHD relaxation cannot yet be combined with "
                 << "ion-neutral coupling" << std::endl;
       std::exit(EXIT_FAILURE);
     }
     if (pin->DoesBlockExist("shearing_box")) {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                << std::endl << "Resistive SRMHD does not yet support shearing-box "
+                << std::endl << "SRMHD relaxation does not yet support shearing-box "
                 << "coupling" << std::endl;
       std::exit(EXIT_FAILURE);
     }
@@ -191,7 +185,7 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
         pin->GetOrAddString("turb_driving", "relativistic_forcing", "legacy")
             != "mechanical") {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                << std::endl << "Resistive SRMHD turbulence driving requires "
+                << std::endl << "SRMHD relaxation turbulence driving requires "
                 << "<turb_driving>/relativistic_forcing=mechanical" << std::endl;
       std::exit(EXIT_FAILURE);
     }
@@ -202,10 +196,12 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
         pin->DoesParameterExist("mhd", "conductivity") ||
         pin->DoesParameterExist("mhd", "tdep_conductivity")) {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                << std::endl << "Resistive SRMHD cannot yet be combined with legacy "
+                << std::endl << "SRMHD relaxation cannot yet be combined with legacy "
                 << "MHD diffusion modules" << std::endl;
       std::exit(EXIT_FAILURE);
     }
+  }
+  if (is_resistive_rel) {
     std::string eta_model =
         pin->GetOrAddString("mhd", "resistivity_model", "uniform");
     if (eta_model.compare("uniform") == 0) {
@@ -242,36 +238,45 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
                 << "' (expected uniform or charge_starvation)" << std::endl;
       std::exit(EXIT_FAILURE);
     }
-    if (relativistic_viscosity_data.enabled) {
-      relativistic_viscosity_data.nu = pin->GetReal("mhd", "shear_viscosity");
-      relativistic_viscosity_data.tau =
-          pin->GetReal("mhd", "shear_relaxation_time");
-      relativistic_viscosity_data.linearized_target_1d = pin->GetOrAddBoolean(
-          "mhd", "linearized_shear_target_1d", false);
-      relativistic_viscosity_data.chi_max =
-          pin->GetOrAddReal("mhd", "shear_chi_max", 2.0);
-      if (relativistic_viscosity_data.nu < 0.0 ||
-          relativistic_viscosity_data.tau <= 0.0 ||
-          relativistic_viscosity_data.chi_max <= 0.0) {
-        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                  << std::endl << "Relativistic viscosity requires "
-                  << "<mhd>/shear_viscosity >= 0, shear_relaxation_time > 0, "
-                  << "and shear_chi_max > 0"
-                  << std::endl;
-        std::exit(EXIT_FAILURE);
-      }
-      const Real gamma = pin->GetReal("mhd", "gamma");
-      const Real causal_margin = srrmhd::LinearViscosityCausalityMargin(
-          gamma, relativistic_viscosity_data);
-      if (causal_margin < -1.0e-12) {
-        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                  << std::endl << "Relativistic viscosity violates the conservative "
-                  << "linear causality gate: (gamma-1) + 4*shear_viscosity/"
-                  << "(3*shear_relaxation_time) must be <= 1" << std::endl;
-        std::exit(EXIT_FAILURE);
-      }
+  } else if (relativistic_viscosity_data.enabled) {
+    // Only the ideal induction equation and the causal shear equations evolve.
+    if (pin->GetOrAddString("mhd", "resistivity_model", "uniform") != "uniform"
+        || pin->GetOrAddReal("mhd", "resistivity", 0.0) != 0.0) {
+      std::cerr << "Viscous ideal SRMHD requires zero or omitted resistivity. "
+                << "Enable resistive_rel to evolve E." << std::endl;
+      std::exit(EXIT_FAILURE);
     }
   }
+  if (relativistic_viscosity_data.enabled) {
+    relativistic_viscosity_data.nu = pin->GetReal("mhd", "shear_viscosity");
+    relativistic_viscosity_data.tau =
+        pin->GetReal("mhd", "shear_relaxation_time");
+    relativistic_viscosity_data.linearized_target_1d = pin->GetOrAddBoolean(
+        "mhd", "linearized_shear_target_1d", false);
+    relativistic_viscosity_data.chi_max =
+        pin->GetOrAddReal("mhd", "shear_chi_max", 2.0);
+    if (relativistic_viscosity_data.nu < 0.0 ||
+        relativistic_viscosity_data.tau <= 0.0 ||
+        relativistic_viscosity_data.chi_max <= 0.0) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "Relativistic viscosity requires "
+                << "<mhd>/shear_viscosity >= 0, shear_relaxation_time > 0, "
+                << "and shear_chi_max > 0"
+                << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    const Real gamma = pin->GetReal("mhd", "gamma");
+    const Real causal_margin = srrmhd::LinearViscosityCausalityMargin(
+        gamma, relativistic_viscosity_data);
+    if (causal_margin < -1.0e-12) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "Relativistic viscosity violates the conservative "
+                << "linear causality gate: (gamma-1) + 4*shear_viscosity/"
+                << "(3*shear_relaxation_time) must be <= 1" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+  }
+
   // ideal gas EOS
   if (eqn_of_state.compare("ideal") == 0) {
     if (is_resistive_rel) {
@@ -309,9 +314,9 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
 
   // (2) Initialize scalars, diffusion, source terms
   nscalars = pin->GetOrAddInteger("mhd","nscalars",0);
-  if (is_resistive_rel && nscalars != 0) {
+  if (HasRelativisticRelaxation() && nscalars != 0) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-              << std::endl << "Resistive SRMHD does not yet support passive scalars"
+              << std::endl << "SRMHD relaxation does not yet support passive scalars"
               << std::endl;
     std::exit(EXIT_FAILURE);
   }
@@ -352,7 +357,7 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
   // (3) read time-evolution option [already error checked in driver constructor]
   // Then initialize memory and algorithms for reconstruction and Riemann solvers
   std::string evolution_t = pin->GetString("time","evolution");
-  if (is_resistive_rel && evolution_t.compare("static") != 0) {
+  if (HasRelativisticRelaxation() && evolution_t.compare("static") != 0) {
     if (relativistic_viscosity_data.enabled && pmy_pack->pmesh->multilevel) {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
                 << std::endl << "Dynamic relativistic viscosity does not yet support "
@@ -392,7 +397,7 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
       }
     } else if (!supported_imex) {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                << std::endl << "Dynamic resistive SRMHD requires "
+                << std::endl << "Dynamic SRMHD relaxation requires "
                 << "<time>/integrator=imex2, imex3, or imex3_ars443" << std::endl;
       std::exit(EXIT_FAILURE);
     }
@@ -493,7 +498,7 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
     const int nect = nmhd + nscalars
                      + (relativistic_viscosity_data.enabled ? srrmhd::NVISC : 0);
     pbval_ect_u->InitializeBuffers(nect);
-  } else if (is_resistive_rel) {
+  } else if (HasRelativisticRelaxation()) {
     pbval_impl_u = new MeshBoundaryValuesCC(ppack, pin, false);
     const int nimpl = nmhd + nscalars
                       + (relativistic_viscosity_data.enabled ? srrmhd::NVISC : 0);
@@ -581,10 +586,10 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
       if (evolution_t.compare("dynamic") == 0) {
         if (is_resistive_rel && rsolver.compare("llf") == 0) {
           rsolver_method = MHD_RSolver::llf_srr;
-        } else if (is_resistive_rel) {
+        } else if (HasRelativisticRelaxation() && rsolver != "llf") {
           std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
                     << std::endl << "<mhd> rsolver = '" << rsolver
-                    << "' not implemented for resistive SR dynamics" << std::endl;
+                    << "' not implemented for SRMHD relaxation" << std::endl;
           std::exit(EXIT_FAILURE);
         } else if (rsolver.compare("llf") == 0) {
           rsolver_method = MHD_RSolver::llf_sr;
@@ -700,7 +705,7 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
                           ncells3, ncells2, ncells1);
           Kokkos::realloc(ect_cell_state, nmb, nmhd+nscalars+srrmhd::NVISC,
                           ncells3, ncells2, ncells1);
-        } else if (is_resistive_rel) {
+        } else {
           Kokkos::realloc(impl_cell_state, nmb, nmhd+nscalars+srrmhd::NVISC,
                           ncells3, ncells2, ncells1);
         }

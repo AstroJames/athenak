@@ -50,7 +50,7 @@ void MHD::AssembleMHDTasks(std::map<std::string, std::shared_ptr<TaskList>> tl) 
   id.irecv = tl["before_stagen"]->AddTask(&MHD::InitRecv, this, none);
 
   // assemble "stagen" task list
-  if (is_resistive_rel) {
+  if (HasRelativisticRelaxation()) {
     id.copyu = tl["stagen"]->AddTask(&MHD::FirstTwoImpRK, this, none);
   } else {
     id.copyu = tl["stagen"]->AddTask(&MHD::CopyCons, this, none);
@@ -85,7 +85,7 @@ void MHD::AssembleMHDTasks(std::map<std::string, std::shared_ptr<TaskList>> tl) 
   id.recvb_shr = tl["stagen"]->AddTask(&MHD::RecvB_Shr, this, id.sendb_shr);
   id.bcs       = tl["stagen"]->AddTask(&MHD::ApplyPhysicalBCs, this, id.recvb_shr);
   id.prol      = tl["stagen"]->AddTask(&MHD::Prolongate, this, id.bcs);
-  if (is_resistive_rel) {
+  if (HasRelativisticRelaxation()) {
     if (use_electric_ct) {
       id.impl = tl["stagen"]->AddTask(&MHD::FaceImpRKUpdate, this, id.prol);
       // The face implicit solve updates only active cells.  Refresh physical ghosts
@@ -365,7 +365,7 @@ TaskStatus MHD::FirstTwoImpRK(Driver *pdrive, int stage) {
 //! primitive recovery and the next reconstruction.
 
 TaskStatus MHD::SendImplicitState(Driver *pdrive, int stage) {
-  if (use_electric_ct || !is_resistive_rel) return TaskStatus::complete;
+  if (use_electric_ct || !HasRelativisticRelaxation()) return TaskStatus::complete;
   if (impl_comm_phase != 0) return TaskStatus::fail;
 
   const bool viscosity = relativistic_viscosity_data.enabled;
@@ -393,7 +393,7 @@ TaskStatus MHD::SendImplicitState(Driver *pdrive, int stage) {
 //! \brief Finish the post-implicit CC exchange and unpack U and causal shear stress.
 
 TaskStatus MHD::RecvImplicitState(Driver *pdrive, int stage) {
-  if (use_electric_ct || !is_resistive_rel) return TaskStatus::complete;
+  if (use_electric_ct || !HasRelativisticRelaxation()) return TaskStatus::complete;
 
   const bool viscosity = relativistic_viscosity_data.enabled;
   DvceArray5D<Real> state = viscosity ? impl_cell_state : u0;
@@ -430,14 +430,14 @@ TaskStatus MHD::RecvImplicitState(Driver *pdrive, int stage) {
 
 //----------------------------------------------------------------------------------------
 //! \fn TaskStatus MHD::ImpRKUpdate()
-//! \brief Apply one local conductive IMEX stage to resistive SRMHD.
+//! \brief Apply one local IMEX stage for Ohmic and/or causal shear relaxation.
 //!
 //! For ordinary explicit stages this task runs after CT, B communication, physical
 //! boundaries, and prolongation.  Thus u0 contains the partially explicit total
 //! conserved state and b0 contains the matching new face field.  Previous stiff-source
-//! history is first added to E.  If the tableau has a diagonal solve at this stage, the
-//! coupled local recovery updates E and w0 while leaving D, total S, total tau, and B
-//! unchanged.  The new conductive source is stored for later tableau rows.
+//! history is added to the active E and shear components. On a diagonal stage,
+//! the local solve updates the relaxing fields and w0 at fixed D, total S, total
+//! tau and B. Each new stiff source is stored for later tableau rows.
 
 TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
   const bool ars443 = pdriver->integrator == "imex3_ars443";
@@ -463,19 +463,23 @@ TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
   const auto eta_data = resistivity_data;
   const Real uniform_eta = resistivity;
   const auto viscosity_data = relativistic_viscosity_data;
+  const bool resistive = is_resistive_rel;
 
+  const int shear_offset = resistive ? 3 : 0;
   if (history_count > 0) {
     auto &a_twid = pdriver->a_twid;
     par_for("srrmhd_imex_history", DevExeSpace(), 0, nmb1, 0, n3-1, 0, n2-1,
             0, n1-1, KOKKOS_LAMBDA(int m, int k, int j, int i) {
       for (int s = 0; s < history_count; ++s) {
         const Real adt = a_twid[history_row][s]*dt;
-        u(m, srrmhd::IRE1, k, j, i) += adt*ru(s, m, 0, k, j, i);
-        u(m, srrmhd::IRE2, k, j, i) += adt*ru(s, m, 1, k, j, i);
-        u(m, srrmhd::IRE3, k, j, i) += adt*ru(s, m, 2, k, j, i);
+        if (resistive) {
+          u(m, srrmhd::IRE1, k, j, i) += adt*ru(s, m, 0, k, j, i);
+          u(m, srrmhd::IRE2, k, j, i) += adt*ru(s, m, 1, k, j, i);
+          u(m, srrmhd::IRE3, k, j, i) += adt*ru(s, m, 2, k, j, i);
+        }
         if (viscosity_data.enabled) {
           for (int n = 0; n < srrmhd::NVISC; ++n) {
-            visc_u(m, n, k, j, i) += adt*ru(s, m, 3+n, k, j, i);
+            visc_u(m, n, k, j, i) += adt*ru(s, m, shear_offset+n, k, j, i);
           }
         }
       }
@@ -487,7 +491,7 @@ TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
   if (diagonal_solve) {
     const Real a_dt = pdriver->a_impl*dt;
     const bool nonuniform_eta =
-        eta_data.model != srrmhd::ResistivityModel::uniform;
+        resistive && eta_data.model != srrmhd::ResistivityModel::uniform;
     if (nonuniform_eta) {
       par_for("srrmhd_freeze_eta", DevExeSpace(), 0, nmb1, 0, n3-1, 0, n2-1,
               0, n1-1, KOKKOS_LAMBDA(int m, int k, int j, int i) {
@@ -514,9 +518,9 @@ TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
       state.my = u(m, IM2, k, j, i);
       state.mz = u(m, IM3, k, j, i);
       state.e = u(m, IEN, k, j, i);
-      const Real ex_star = u(m, srrmhd::IRE1, k, j, i);
-      const Real ey_star = u(m, srrmhd::IRE2, k, j, i);
-      const Real ez_star = u(m, srrmhd::IRE3, k, j, i);
+      const Real ex_star = resistive ? u(m, srrmhd::IRE1, k, j, i) : 0.0;
+      const Real ey_star = resistive ? u(m, srrmhd::IRE2, k, j, i) : 0.0;
+      const Real ez_star = resistive ? u(m, srrmhd::IRE3, k, j, i) : 0.0;
       state.ex = ex_star;
       state.ey = ey_star;
       state.ez = ez_star;
@@ -530,15 +534,15 @@ TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
       guess.vy = w(m, IVY, k, j, i);
       guess.vz = w(m, IVZ, k, j, i);
       guess.e = w(m, IEN, k, j, i);
-      guess.ex = w(m, srrmhd::IRE1, k, j, i);
-      guess.ey = w(m, srrmhd::IRE2, k, j, i);
-      guess.ez = w(m, srrmhd::IRE3, k, j, i);
+      guess.ex = resistive ? w(m, srrmhd::IRE1, k, j, i) : 0.0;
+      guess.ey = resistive ? w(m, srrmhd::IRE2, k, j, i) : 0.0;
+      guess.ez = resistive ? w(m, srrmhd::IRE3, k, j, i) : 0.0;
       guess.bx = state.bx;
       guess.by = state.by;
       guess.bz = state.bz;
 
       const Real local_eta = nonuniform_eta ? eta(m, k, j, i) : uniform_eta;
-      const Real kappa = a_dt/local_eta;
+      const Real kappa = resistive ? a_dt/local_eta : 0.0;
       srrmhd::SRRMHDPrim1D recovered = guess;
       srrmhd::ShearStress recovered_pi;
       int iterations = 0;
@@ -576,7 +580,7 @@ TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
         success = srrmhd::SingleC2P_IdealSRRMHDImplicitViscous(
             state, eos, ex_star, ey_star, ez_star, kappa, pi_star, pi_ns,
             a_dt/viscosity_data.tau, viscosity_data.chi_max, false, guess,
-            recovered, recovered_pi, iterations);
+            recovered, recovered_pi, iterations, !resistive);
       } else {
         success = srrmhd::SingleC2P_IdealSRRMHDImplicit(
             state, eos, ex_star, ey_star, ez_star, kappa, guess, recovered,
@@ -585,23 +589,29 @@ TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
       if (!success) {
         ++sum_fail;
       } else {
-        u(m, srrmhd::IRE1, k, j, i) = recovered.ex;
-        u(m, srrmhd::IRE2, k, j, i) = recovered.ey;
-        u(m, srrmhd::IRE3, k, j, i) = recovered.ez;
+        if (resistive) {
+          u(m, srrmhd::IRE1, k, j, i) = recovered.ex;
+          u(m, srrmhd::IRE2, k, j, i) = recovered.ey;
+          u(m, srrmhd::IRE3, k, j, i) = recovered.ez;
+        }
         w(m, IDN, k, j, i) = recovered.d;
         w(m, IVX, k, j, i) = recovered.vx;
         w(m, IVY, k, j, i) = recovered.vy;
         w(m, IVZ, k, j, i) = recovered.vz;
         w(m, IEN, k, j, i) = recovered.e;
-        w(m, srrmhd::IRE1, k, j, i) = recovered.ex;
-        w(m, srrmhd::IRE2, k, j, i) = recovered.ey;
-        w(m, srrmhd::IRE3, k, j, i) = recovered.ez;
+        if (resistive) {
+          w(m, srrmhd::IRE1, k, j, i) = recovered.ex;
+          w(m, srrmhd::IRE2, k, j, i) = recovered.ey;
+          w(m, srrmhd::IRE3, k, j, i) = recovered.ez;
+        }
         bcc(m, IBX, k, j, i) = recovered.bx;
         bcc(m, IBY, k, j, i) = recovered.by;
         bcc(m, IBZ, k, j, i) = recovered.bz;
-        ru(source_stage, m, 0, k, j, i) = (recovered.ex - ex_star)/a_dt;
-        ru(source_stage, m, 1, k, j, i) = (recovered.ey - ey_star)/a_dt;
-        ru(source_stage, m, 2, k, j, i) = (recovered.ez - ez_star)/a_dt;
+        if (resistive) {
+          ru(source_stage, m, 0, k, j, i) = (recovered.ex - ex_star)/a_dt;
+          ru(source_stage, m, 1, k, j, i) = (recovered.ey - ey_star)/a_dt;
+          ru(source_stage, m, 2, k, j, i) = (recovered.ez - ez_star)/a_dt;
+        }
         if (viscosity_data.enabled) {
           const Real p11_star = visc_u(m, srrmhd::IVP11, k, j, i);
           const Real p22_star = visc_u(m, srrmhd::IVP22, k, j, i);
@@ -621,17 +631,17 @@ TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
           visc_w(m, srrmhd::IVP12, k, j, i) = recovered_pi.p12;
           visc_w(m, srrmhd::IVP13, k, j, i) = recovered_pi.p13;
           visc_w(m, srrmhd::IVP23, k, j, i) = recovered_pi.p23;
-          ru(source_stage, m, 3+srrmhd::IVP11, k, j, i) =
+          ru(source_stage, m, shear_offset+srrmhd::IVP11, k, j, i) =
               (state.d*recovered_pi.p11 - p11_star)/a_dt;
-          ru(source_stage, m, 3+srrmhd::IVP22, k, j, i) =
+          ru(source_stage, m, shear_offset+srrmhd::IVP22, k, j, i) =
               (state.d*recovered_pi.p22 - p22_star)/a_dt;
-          ru(source_stage, m, 3+srrmhd::IVP33, k, j, i) =
+          ru(source_stage, m, shear_offset+srrmhd::IVP33, k, j, i) =
               (state.d*recovered_pi.p33 - p33_star)/a_dt;
-          ru(source_stage, m, 3+srrmhd::IVP12, k, j, i) =
+          ru(source_stage, m, shear_offset+srrmhd::IVP12, k, j, i) =
               (state.d*recovered_pi.p12 - p12_star)/a_dt;
-          ru(source_stage, m, 3+srrmhd::IVP13, k, j, i) =
+          ru(source_stage, m, shear_offset+srrmhd::IVP13, k, j, i) =
               (state.d*recovered_pi.p13 - p13_star)/a_dt;
-          ru(source_stage, m, 3+srrmhd::IVP23, k, j, i) =
+          ru(source_stage, m, shear_offset+srrmhd::IVP23, k, j, i) =
               (state.d*recovered_pi.p23 - p23_star)/a_dt;
         }
       }
@@ -643,7 +653,7 @@ TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
         std::max(pmy_pack->pmesh->ecounter.maxit_c2p, max_iterations);
     if (failures > 0) {
       std::cerr << "### FATAL ERROR: " << failures
-                << " implicit resistive-viscous primitive recoveries failed"
+                << " implicit SRMHD primitive recoveries failed"
                 << std::endl;
       return TaskStatus::fail;
     }
@@ -1391,6 +1401,7 @@ TaskStatus MHD::RecoverViscousPrimitives(
   auto eos = peos->eos_data;
   auto &mbsize = pmy_pack->pmb->mb_size;
   const auto viscosity_data = relativistic_viscosity_data;
+  const bool resistive = is_resistive_rel;
   int failures = 0;
   int max_iterations = 0;
   Kokkos::parallel_reduce("viscous_srrmhd_c2p",
@@ -1403,9 +1414,9 @@ TaskStatus MHD::RecoverViscousPrimitives(
     state.my = u(m, IM2, k, j, i);
     state.mz = u(m, IM3, k, j, i);
     state.e = u(m, IEN, k, j, i);
-    state.ex = u(m, srrmhd::IRE1, k, j, i);
-    state.ey = u(m, srrmhd::IRE2, k, j, i);
-    state.ez = u(m, srrmhd::IRE3, k, j, i);
+    state.ex = resistive ? u(m, srrmhd::IRE1, k, j, i) : 0.0;
+    state.ey = resistive ? u(m, srrmhd::IRE2, k, j, i) : 0.0;
+    state.ez = resistive ? u(m, srrmhd::IRE3, k, j, i) : 0.0;
     state.bx = 0.5*(b.x1f(m, k, j, i) + b.x1f(m, k, j, i+1));
     state.by = 0.5*(b.x2f(m, k, j, i) + b.x2f(m, k, j+1, i));
     state.bz = 0.5*(b.x3f(m, k, j, i) + b.x3f(m, k+1, j, i));
@@ -1467,7 +1478,7 @@ TaskStatus MHD::RecoverViscousPrimitives(
         state, eos, state.ex, state.ey, state.ez, 0.0, pi_star, pi_ns,
         shear_dt_over_tau,
         fixed_spatial_shear ? 1.0e30 : viscosity_data.chi_max,
-        fixed_spatial_shear, guess, recovered, recovered_pi, iterations);
+        fixed_spatial_shear, guess, recovered, recovered_pi, iterations, !resistive);
     if (!success) {
       ++sum_fail;
     } else {
@@ -1476,9 +1487,11 @@ TaskStatus MHD::RecoverViscousPrimitives(
       w(m, IVY, k, j, i) = recovered.vy;
       w(m, IVZ, k, j, i) = recovered.vz;
       w(m, IEN, k, j, i) = recovered.e;
-      w(m, srrmhd::IRE1, k, j, i) = recovered.ex;
-      w(m, srrmhd::IRE2, k, j, i) = recovered.ey;
-      w(m, srrmhd::IRE3, k, j, i) = recovered.ez;
+      if (resistive) {
+        w(m, srrmhd::IRE1, k, j, i) = recovered.ex;
+        w(m, srrmhd::IRE2, k, j, i) = recovered.ey;
+        w(m, srrmhd::IRE3, k, j, i) = recovered.ez;
+      }
       bcc(m, IBX, k, j, i) = recovered.bx;
       bcc(m, IBY, k, j, i) = recovered.by;
       bcc(m, IBZ, k, j, i) = recovered.bz;

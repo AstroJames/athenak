@@ -253,18 +253,18 @@ Driver::Driver(ParameterInput *pin, Mesh *pmesh, Real wtlim, Kokkos::Timer* ptim
       }
       a_impl = a_imex[0][0];
     } else if (integrator == "imex3_ars443") {
-      const bool standalone_resistive_srmhd =
+      const bool standalone_imex_srmhd =
           pin->DoesBlockExist("mhd")
-          && pin->DoesParameterExist("mhd", "resistive_rel")
-          && pin->GetBoolean("mhd", "resistive_rel")
+          && (pin->GetOrAddBoolean("mhd", "resistive_rel", false)
+              || pin->GetOrAddBoolean("mhd", "relativistic_viscosity", false))
           && !pin->DoesBlockExist("hydro")
           && !pin->DoesBlockExist("radiation")
           && !pin->DoesBlockExist("adm")
           && !pin->DoesBlockExist("z4c");
-      if (!standalone_resistive_srmhd) {
+      if (!standalone_imex_srmhd) {
         std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
                   << std::endl << "imex3_ars443 currently requires standalone "
-                  << "resistive SRMHD" << std::endl;
+                  << "resistive or viscous SRMHD" << std::endl;
         std::exit(EXIT_FAILURE);
       }
       // ARS(4,4,3): Ascher, Ruuth & Spiteri (1997), Section 2.8.
@@ -427,12 +427,10 @@ void Driver::Initialize(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool re
   // Allocate memory for cell-centered stiff source histories.  Face-centered E stores
   // its Ohmic history on faces, but coupled viscosity still uses this cell history.
   ion_neutral::IonNeutral *pionn = pmesh->pmb_pack->pionn;
-  const bool resistive_srmhd = (pmhd != nullptr) && pmhd->is_resistive_rel
-                               && time_evolution != TimeEvolution::tstatic;
-  const bool cell_e_srmhd = resistive_srmhd && !(pmhd->use_electric_ct);
-  const bool face_e_viscosity = resistive_srmhd && pmhd->use_electric_ct
-      && pmhd->relativistic_viscosity_data.enabled;
-  if (pionn != nullptr || cell_e_srmhd || face_e_viscosity) {
+  const bool dynamic_mhd = pmhd != nullptr && time_evolution != TimeEvolution::tstatic;
+  const bool cell_e_srmhd = dynamic_mhd && pmhd->is_resistive_rel && !pmhd->use_electric_ct;
+  const bool viscous_srmhd = dynamic_mhd && pmhd->relativistic_viscosity_data.enabled;
+  if (pionn != nullptr || cell_e_srmhd || viscous_srmhd) {
     if (nimp_stages == 0) {
       std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
           << std::endl << "Stiff-source physics requires an IMEX integrator."
@@ -444,10 +442,9 @@ void Driver::Initialize(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool re
     int ncells1 = indcs.nx1 + 2*(indcs.ng);
     int ncells2 = (indcs.nx2 > 1)? (indcs.nx2 + 2*(indcs.ng)) : 1;
     int ncells3 = (indcs.nx3 > 1)? (indcs.nx3 + 2*(indcs.ng)) : 1;
-    const bool viscous_srmhd = resistive_srmhd
-        && pmhd->relativistic_viscosity_data.enabled;
-    const int nstiff = (cell_e_srmhd || face_e_viscosity)
-        ? (viscous_srmhd ? 9 : 3) : 8;
+    // Dual CT uses the same shear offset as cell E. Ideal induction needs no E slots.
+    const int nstiff = pionn != nullptr ? 8 : (pmhd->is_resistive_rel ? 3 : 0)
+                       + (viscous_srmhd ? srrmhd::NVISC : 0);
     Kokkos::realloc(impl_src, nimp_stages, nmb, nstiff, ncells3, ncells2, ncells1);
   }
 

@@ -115,6 +115,10 @@ class MHD {
 
   int nmhd;                // number of mhd variables (8/5/4 for resistive/ideal/iso)
   int nscalars;            // number of passive scalars
+  // Only resistive SRMHD evolves E. Either relaxation process needs the IMEX tasks.
+  bool HasRelativisticRelaxation() const {
+    return is_resistive_rel || relativistic_viscosity_data.enabled;
+  }
   bool is_resistive_rel = false;  // true for full resistive SRMHD with evolved E
   // Read-only ARS/Ohm stage balance on selected dynamo cycles.
   bool em_stage_audit=false;
@@ -326,7 +330,7 @@ class MHD {
 
   // first-order flux correction
   void FOFC(Driver *d, int stage);
-  void FOFCResistive(Driver *d, int stage);
+  void FOFCRelativisticRelaxation(Driver *d, int stage);
 
   DvceArray5D<Real> utest, bcctest;       // scratch arrays for FOFC
   DvceArray5D<Real> visc_utest;           // provisional conservative shear
