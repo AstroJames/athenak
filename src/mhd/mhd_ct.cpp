@@ -21,6 +21,7 @@ namespace mhd {
 //  Temporal update uses multi-step SSP integrators, e.g. RK2, RK3
 
 TaskStatus MHD::CT(Driver *pdriver, int stage) {
+  if (ct_energy_budget) BeginCTEnergyBudget(pdriver, stage);
   auto &indcs = pmy_pack->pmesh->mb_indcs;
   int is = indcs.is, ie = indcs.ie;
   int js = indcs.js, je = indcs.je;

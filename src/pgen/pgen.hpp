@@ -47,6 +47,8 @@ class ProblemGenerator {
   // function pointer for final work after main loop (e.g. compute errors).  Called by
   // Driver::Finalize()
   ProblemFinalizeFnPtr pgen_final_func=nullptr;
+  // Optional read-only spatial-operator diagnostic, after corner E is assembled.
+  std::function<void(Mesh*, int)> operator_audit_func=nullptr;
   // function pointer for user-enrolled BCs.  Called in ApplyPhysicalBCs in task list
   UserBoundaryFnPtr user_bcs_func=nullptr;
   UserSrctermFnPtr user_srcs_func=nullptr;

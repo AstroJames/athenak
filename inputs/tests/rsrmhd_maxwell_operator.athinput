@@ -1,0 +1,65 @@
+# Read-only Cartesian Fourier-basis probe of the native Maxwell operators.
+<job>
+basename = operator
+<mesh>
+nghost = 4
+nx1 = 32
+nx2 = 32
+nx3 = 32
+x1min = 0
+x1max = 1
+x2min = 0
+x2max = 1
+x3min = 0
+x3max = 1
+ix1_bc = periodic
+ox1_bc = periodic
+ix2_bc = periodic
+ox2_bc = periodic
+ix3_bc = periodic
+ox3_bc = periodic
+<meshblock>
+nx1 = 32
+nx2 = 32
+nx3 = 32
+<coord>
+special_rel = true
+<time>
+evolution = dynamic
+integrator = imex3_ars443
+cfl_number = 0.3
+nlim = 1
+tlim = 1
+ndiag = 1
+<mhd>
+eos = ideal
+gamma = 1.3333333333333333
+resistive_rel = true
+electric_ct = false
+relativistic_viscosity = false
+resistivity_model = uniform
+resistivity = 2.5819888974716114e-5
+rsolver = llf
+reconstruct = dc
+fofc = false
+ct_energy_budget = false
+ct_budget_llf = false
+ct_operator_audit = false
+<problem>
+pgen_name = rsrmhd_maxwell_ohm
+operator_probe = true
+operator_audit = false
+amplitude = 1e-6
+probe_phase = 0
+probe_mode1 = 4
+probe_mode2 = 4
+probe_mode3 = 4
+probe_e1 = 0
+probe_e2 = 0
+probe_e3 = 0
+probe_b1 = 0
+probe_b2 = 0
+probe_b3 = 0
+probe_v1 = 0
+probe_v2 = 0
+probe_v3 = 0

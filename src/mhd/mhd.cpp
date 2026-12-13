@@ -11,6 +11,7 @@
 #include <algorithm>
 
 #include "athena.hpp"
+#include "globals.hpp"
 #include "parameter_input.hpp"
 #include "mesh/mesh.hpp"
 #include "eos/eos.hpp"
@@ -88,6 +89,49 @@ MHD::MHD(MeshBlockPack *ppack, ParameterInput *pin) :
   relativistic_viscosity_data.enabled =
       pin->GetOrAddBoolean("mhd", "relativistic_viscosity", false);
   use_electric_ct = pin->GetOrAddBoolean("mhd", "electric_ct", false);
+  em_stage_audit=pin->GetOrAddBoolean("mhd","em_stage_audit",false);
+  if (em_stage_audit) {
+    if (!is_resistive_rel || use_electric_ct || !ppack->pmesh->three_d
+        || ppack->pmesh->multilevel || pin->GetString("time","integrator")!="imex3_ars443") {
+      std::cerr << "EM stage audit requires uniform 3D CC-E ARS443 SRMHD\n";
+      std::exit(EXIT_FAILURE);
+    }
+    em_audit_stride=pin->GetOrAddInteger("mhd","em_audit_stride",250);
+    em_audit_first=pin->GetOrAddInteger("mhd","em_audit_first",1);
+    em_audit_last=pin->GetOrAddInteger("mhd","em_audit_last",5000);
+    if (em_audit_stride<1) std::exit(EXIT_FAILURE);
+    em_audit_file=pin->GetOrAddString("mhd","em_audit_file","em-stages.dat");
+  }
+  ct_energy_budget = pin->GetOrAddBoolean("mhd", "ct_energy_budget", false);
+  ct_budget_llf = pin->GetOrAddBoolean("mhd", "ct_budget_llf", false);
+  if (ct_budget_llf && (!ct_energy_budget || global_variable::nranks != 1)) {
+    std::cerr << "LLF CT budget requires ct_energy_budget and a single rank" << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+  ct_operator_audit = pin->GetOrAddBoolean("mhd", "ct_operator_audit", false);
+  if (ct_operator_audit) {
+    if (!is_resistive_rel || use_electric_ct || !ppack->pmesh->three_d
+        || ppack->pmesh->multilevel || global_variable::nranks != 1) {
+      std::cerr << "CT operator audit requires single-rank uniform-grid 3D cell-E SRMHD"
+                << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    ct_audit_file = pin->GetOrAddString("mhd", "ct_audit_file",
+        pin->GetString("job", "basename") + "-ct-operators.dat");
+  }
+  if (ct_energy_budget) {
+    if (!is_resistive_rel || use_electric_ct || !ppack->pmesh->three_d
+        || ppack->pmesh->multilevel
+        || pin->GetString("time", "integrator") != "imex3_ars443") {
+      std::cerr << "CT energy budget requires uniform-grid 3D cell-E ARS443 SRMHD"
+                << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+    ct_budget_stride = pin->GetOrAddInteger("mhd", "ct_budget_stride", 25);
+    ct_budget_file = pin->GetOrAddString("mhd", "ct_budget_file",
+        pin->GetString("job", "basename") + "-ct-budget.dat");
+    if (ct_budget_stride < 1) std::exit(EXIT_FAILURE);
+  }
   if (relativistic_viscosity_data.enabled && !is_resistive_rel) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
               << std::endl << "<mhd>/relativistic_viscosity=true requires "

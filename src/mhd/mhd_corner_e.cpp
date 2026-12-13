@@ -16,6 +16,7 @@
 #include "eos/eos.hpp"
 #include "eos/resistive_srmhd.hpp"
 #include "mhd.hpp"
+#include "pgen/pgen.hpp"
 
 #include "coordinates/coordinates.hpp"
 #include "coordinates/cartesian_ks.hpp"
@@ -449,6 +450,9 @@ TaskStatus MHD::CornerE(Driver *pdriver, int stage) {
     }
   }
 
+  if (pmy_pack->pmesh->pgen->operator_audit_func) {
+    pmy_pack->pmesh->pgen->operator_audit_func(pmy_pack->pmesh,stage);
+  }
   return TaskStatus::complete;
 }
 } // namespace mhd

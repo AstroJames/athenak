@@ -80,6 +80,8 @@ add_executable(
         mhd/mhd.cpp
         mhd/mhd_corner_e.cpp
         mhd/mhd_ct.cpp
+        mhd/mhd_ct_budget.cpp
+        mhd/mhd_em_stage_audit.cpp
         mhd/mhd_dual_ct.cpp
         mhd/mhd_fluxes.cpp
         mhd/mhd_fofc.cpp

@@ -483,6 +483,7 @@ TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
   }
 
   const bool diagonal_solve = ars443 || estage < pdriver->nexp_stages;
+  if (em_stage_audit) CaptureEMStar(pdriver,estage);
   if (diagonal_solve) {
     const Real a_dt = pdriver->a_impl*dt;
     const bool nonuniform_eta =
@@ -648,6 +649,7 @@ TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
     }
   }
 
+  if (em_stage_audit) CaptureEMImplicit(pdriver,estage);
   return TaskStatus::complete;
 }
 
@@ -657,6 +659,8 @@ TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
 //! of conserved variables
 
 TaskStatus MHD::Fluxes(Driver *pdrive, int stage) {
+  if (ct_operator_audit) AuditCTOperators(pdrive, stage);
+  if (ct_budget_llf) PrepareCTJumpBudget();
   // select which calculate_flux function to call based on rsolver_method
   if (rsolver_method == MHD_RSolver::advect) {
     CalculateFluxes<MHD_RSolver::advect>(pdrive, stage);
@@ -678,6 +682,7 @@ TaskStatus MHD::Fluxes(Driver *pdrive, int stage) {
     CalculateFluxes<MHD_RSolver::hlle_gr>(pdrive, stage);
   }
 
+  if (ct_budget_llf) ct_audit_phase = 0;
   if (relativistic_viscosity_data.enabled) CalculateViscousFluxes();
 
   // Add viscous, resistive, heat-flux, etc fluxes
@@ -703,6 +708,7 @@ TaskStatus MHD::Fluxes(Driver *pdrive, int stage) {
     }
   }
 
+  if (em_stage_audit) CaptureEMFlux(pdrive,stage);
   return TaskStatus::complete;
 }
 
@@ -1516,13 +1522,20 @@ TaskStatus MHD::ConToPrim(Driver *pdrive, int stage) {
   int n3m1 = (indcs.nx3 > 1)? (indcs.nx3 + 2*ng - 1) : 0;
   if (!relativistic_viscosity_data.enabled) {
     peos->ConsToPrim(u0, b0, w0, bcc0, false, 0, n1m1, 0, n2m1, 0, n3m1);
+    if (ct_energy_budget) FinishCTEnergyBudget(pdrive, stage);
+    if (em_stage_audit) FinishEMStageAudit(pdrive,stage);
     return TaskStatus::complete;
   }
   // Explicit transport and source updates do not preserve the algebraic shear
   // constraints to roundoff. Project, limit, and store the accepted stress before
   // the next stage rather than recovering from an unconstrained six-component state.
-  return RecoverViscousPrimitives(visc_u0, 0.0, false, true,
-                                  0, n1m1, 0, n2m1, 0, n3m1);
+  TaskStatus status = RecoverViscousPrimitives(visc_u0, 0.0, false, true,
+                                              0, n1m1, 0, n2m1, 0, n3m1);
+  if (ct_energy_budget && status == TaskStatus::complete) {
+    FinishCTEnergyBudget(pdrive, stage);
+  }
+  if (em_stage_audit && status==TaskStatus::complete) FinishEMStageAudit(pdrive,stage);
+  return status;
 }
 
 //----------------------------------------------------------------------------------------

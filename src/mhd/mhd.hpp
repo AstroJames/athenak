@@ -116,7 +116,33 @@ class MHD {
   int nmhd;                // number of mhd variables (8/5/4 for resistive/ideal/iso)
   int nscalars;            // number of passive scalars
   bool is_resistive_rel = false;  // true for full resistive SRMHD with evolved E
+  // Read-only ARS/Ohm stage balance on selected dynamo cycles.
+  bool em_stage_audit=false;
+  int em_audit_stride=250, em_audit_first=1, em_audit_last=5000;
+  std::string em_audit_file;
+  DvceArray5D<Real> em_audit_state;
+  DvceArray6D<Real> em_audit_f,em_audit_r,em_audit_input;
+  bool EMStageAuditActive() const;
+  void CaptureEMFlux(Driver*,int);
+  void CaptureEMStar(Driver*,int);
+  void CaptureEMImplicit(Driver*,int);
+  void FinishEMStageAudit(Driver*,int);
   bool use_electric_ct = false;   // true for charge-conserving face-centered E prototype
+  // Opt-in, read-only attribution of accepted magnetic-energy changes.
+  bool ct_energy_budget = false;
+  int ct_budget_stride = 25;
+  std::string ct_budget_file;
+  DvceArray5D<Real> ct_budget_start, ct_budget_inc, ct_budget_acc, ct_budget_edges;
+  Real ct_budget_cumulative[7] = {};
+  bool ct_budget_started = false;
+  bool ct_budget_llf = false;
+  Real ct_budget_cum_llf = 0.0;
+  DvceArray5D<Real> ct_budget_zero_w;
+  // One-shot, read-only LLF/CT operator comparison on a shared primitive state.
+  bool ct_operator_audit = false;
+  int ct_audit_phase = 0;  // 0=off, 1=ideal-E shadow, 2=original E
+  std::string ct_audit_file;
+  DvceFaceFld5D<Real> ct_audit_faces{"ct_audit_faces",1,1,1,1,1};
   bool use_ars443 = false;        // true for the three-register ARS(4,4,3) path
   Real resistivity = 0.0;         // scalar relativistic resistivity eta
   srrmhd::ResistivityData resistivity_data;
@@ -261,6 +287,10 @@ class MHD {
   TaskStatus SendE(Driver *d, int stage);
   TaskStatus RecvE(Driver *d, int stage);
   TaskStatus CT(Driver *d, int stage);
+  void BeginCTEnergyBudget(Driver *d, int stage);
+  void FinishCTEnergyBudget(Driver *d, int stage);
+  void AuditCTOperators(Driver *d, int stage);
+  void PrepareCTJumpBudget();
   TaskStatus SendB_OA(Driver *d, int stage);
   TaskStatus RecvB_OA(Driver *d, int stage);
   TaskStatus RestrictB(Driver *d, int stage);
