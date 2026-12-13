@@ -39,6 +39,7 @@ int MHD::AddRelativisticViscousSource(const Real beta_dt) {
   const auto eos = peos->eos_data;
   const auto viscosity = relativistic_viscosity_data;
   const auto eta_data = resistivity_data;
+  const bool resistive = is_resistive_rel;
   const bool multi_d = pmy_pack->pmesh->multi_d;
   const bool three_d = pmy_pack->pmesh->three_d;
 
@@ -133,29 +134,56 @@ int MHD::AddRelativisticViscousSource(const Real beta_dt) {
                                              - pi_array(m, srrmhd::IVP23, km, j, i));
     }
 
-    const Real e1 = w(m, srrmhd::IRE1, k, j, i);
-    const Real e2 = w(m, srrmhd::IRE2, k, j, i);
-    const Real e3 = w(m, srrmhd::IRE3, k, j, i);
-    const Real b1 = bcc(m, IBX, k, j, i);
-    const Real b2 = bcc(m, IBY, k, j, i);
-    const Real b3 = bcc(m, IBZ, k, j, i);
-    const Real local_eta = srrmhd::EvaluateResistivity(
-        eta_data, rho, u1, u2, u3, e1, e2, e3, b1, b2, b3);
-    Real charge = half_idx1*(w(m, srrmhd::IRE1, k, j, ip)
-                                  - w(m, srrmhd::IRE1, k, j, im));
-    if (multi_d) {
-      charge += half_idx2*(w(m, srrmhd::IRE2, k, jp, i)
-                                - w(m, srrmhd::IRE2, k, jm, i));
-    }
-    if (three_d) {
-      charge += half_idx3*(w(m, srrmhd::IRE3, kp, j, i)
-                                - w(m, srrmhd::IRE3, km, j, i));
-    }
     srrmhd::FourVector four_force;
-    if (!srrmhd::ResistiveMatterFourForce(
-            charge, local_eta, u1, u2, u3, e1, e2, e3, b1, b2, b3, four_force)) {
-      ++sum_fail;
-      return;
+    srrmhd::IdealMagneticData ideal;
+    if (resistive) {
+      const Real e1 = w(m, srrmhd::IRE1, k, j, i);
+      const Real e2 = w(m, srrmhd::IRE2, k, j, i);
+      const Real e3 = w(m, srrmhd::IRE3, k, j, i);
+      const Real b1 = bcc(m, IBX, k, j, i);
+      const Real b2 = bcc(m, IBY, k, j, i);
+      const Real b3 = bcc(m, IBZ, k, j, i);
+      const Real local_eta = srrmhd::EvaluateResistivity(
+          eta_data, rho, u1, u2, u3, e1, e2, e3, b1, b2, b3);
+      Real charge = half_idx1*(w(m, srrmhd::IRE1, k, j, ip)
+                                    - w(m, srrmhd::IRE1, k, j, im));
+      if (multi_d) {
+        charge += half_idx2*(w(m, srrmhd::IRE2, k, jp, i)
+                                  - w(m, srrmhd::IRE2, k, jm, i));
+      }
+      if (three_d) {
+        charge += half_idx3*(w(m, srrmhd::IRE3, kp, j, i)
+                                  - w(m, srrmhd::IRE3, km, j, i));
+      }
+      if (!srrmhd::ResistiveMatterFourForce(
+              charge, local_eta, u1, u2, u3, e1, e2, e3, b1, b2, b3, four_force)) {
+        ++sum_fail;
+        return;
+      }
+    } else {
+      // Use the same centered stencil as the fluid gradients above. Only active
+      // directions have ghost zones. E at every point follows ideal Ohm's law.
+      const Real inv[3] = {half_idx1, half_idx2, half_idx3};
+      for (int n = 0; n < 3; ++n) ideal.b[n] = bcc(m, IBX+n, k, j, i);
+      for (int d = 0; d < (three_d ? 3 : (multi_d ? 2 : 1)); ++d) {
+        const int a = (d+1)%3, b = (d+2)%3;
+        for (int sign = -1; sign <= 1; sign += 2) {
+          const int x = i + (d == 0 ? sign : 0);
+          const int y = j + (d == 1 ? sign : 0);
+          const int z = k + (d == 2 ? sign : 0);
+          Real field[3], electric[3];
+          for (int n = 0; n < 3; ++n) field[n] = bcc(m, IBX+n, z, y, x);
+          srrmhd::IdealElectricField(w(m, IVX, z, y, x), w(m, IVY, z, y, x),
+              w(m, IVZ, z, y, x), field[0], field[1], field[2],
+              electric[0], electric[1], electric[2]);
+          const Real weight = sign*inv[d];
+          ideal.charge += weight*electric[d];
+          ideal.curl_b[b] += weight*field[a];
+          ideal.curl_b[a] -= weight*field[b];
+          ideal.curl_e[b] += weight*electric[a];
+          ideal.curl_e[a] -= weight*electric[b];
+        }
+      }
     }
     srrmhd::FourVector acceleration;
     srrmhd::ShearStress sigma;
@@ -163,7 +191,7 @@ int MHD::AddRelativisticViscousSource(const Real beta_dt) {
     if (!srrmhd::SolveShearAcceleration(
             u1, u2, u3, pressure, enthalpy_density, eos.gamma,
             dynamic_viscosity, viscosity.tau, pi, gradient, four_force,
-            acceleration, sigma)) {
+            acceleration, sigma, resistive ? nullptr : &ideal)) {
       ++sum_fail;
       return;
     }
@@ -190,7 +218,7 @@ int MHD::AddRelativisticViscousSource(const Real beta_dt) {
 //----------------------------------------------------------------------------------------
 //! \brief Add directional LLF transport of P^(ij) and viscous T^(d nu) fluxes.
 //!
-//! The base resistive-SRMHD LLF solver uses the light speed and omits pi from both its
+//! Both causal SRMHD LLF paths use the light speed and omit pi from the
 //! state and physical flux.  Adding 0.5*(F_pi,L+F_pi,R-[U_pi,R-U_pi,L]) therefore gives
 //! exactly the missing LLF contribution to total momentum and energy.  The conservative
 //! shear variables use advective physical flux v^d P^(ij) with the same causal bound.
@@ -211,6 +239,17 @@ void MHD::CalculateViscousFluxes() {
   auto pi = visc_w0;
   auto flux = uflx.x1f;
   auto pi_flux = visc_flx.x1f;
+
+  // The ideal viscous and native-jump predictors flag cells on either side
+  // of a block boundary. Include the viscous fluxes for their one-cell halo.
+  const bool predictor_halo = !is_resistive_rel ||
+                              (use_maxwell_edges && pmy_pack->pmesh->multi_d);
+  const int halo = (predictor_halo && use_fofc) ? 1 : 0;
+  const int il = is-halo, iu = ie+halo;
+  const int jl = pmy_pack->pmesh->multi_d ? js-halo : js;
+  const int ju = pmy_pack->pmesh->multi_d ? je+halo : je;
+  const int kl = pmy_pack->pmesh->three_d ? ks-halo : ks;
+  const int ku = pmy_pack->pmesh->three_d ? ke+halo : ke;
 
   // A single periodic 1D block has no boundary exchange after the face-E implicit
   // update.  Rebuild the primitive ghosts from the accepted active state before
@@ -244,7 +283,7 @@ void MHD::CalculateViscousFluxes() {
       + 2*ScrArray2D<Real>::shmem_size(srrmhd::NVISC, ncells1);
   constexpr int scratch_level = 0;
   par_for_outer("viscous_flux1", DevExeSpace(), scratch_size, scratch_level,
-                0, nmb1, ks, ke, js, je,
+                0, nmb1, kl, ku, jl, ju,
   KOKKOS_LAMBDA(TeamMember_t member, const int m, const int k, const int j) {
     ScrArray2D<Real> wl(member.team_scratch(scratch_level), nmhd_local, ncells1);
     ScrArray2D<Real> wr(member.team_scratch(scratch_level), nmhd_local, ncells1);
@@ -253,30 +292,30 @@ void MHD::CalculateViscousFluxes() {
 
     switch (recon) {
       case ReconstructionMethod::dc:
-        DonorCellX1(member, m, k, j, is-1, ie+1, w, wl, wr);
-        DonorCellX1(member, m, k, j, is-1, ie+1, pi, pil, pir);
+        DonorCellX1(member, m, k, j, il-1, iu+1, w, wl, wr);
+        DonorCellX1(member, m, k, j, il-1, iu+1, pi, pil, pir);
         break;
       case ReconstructionMethod::plm:
-        PiecewiseLinearX1(member, m, k, j, is-1, ie+1, w, wl, wr);
-        PiecewiseLinearX1(member, m, k, j, is-1, ie+1, pi, pil, pir);
+        PiecewiseLinearX1(member, m, k, j, il-1, iu+1, w, wl, wr);
+        PiecewiseLinearX1(member, m, k, j, il-1, iu+1, pi, pil, pir);
         break;
       case ReconstructionMethod::ppm4:
       case ReconstructionMethod::ppmx:
-        PiecewiseParabolicX1(member, eos, extrema, true, m, k, j, is-1, ie+1,
+        PiecewiseParabolicX1(member, eos, extrema, true, m, k, j, il-1, iu+1,
                              w, wl, wr);
-        PiecewiseParabolicX1(member, eos, extrema, false, m, k, j, is-1, ie+1,
+        PiecewiseParabolicX1(member, eos, extrema, false, m, k, j, il-1, iu+1,
                              pi, pil, pir);
         break;
       case ReconstructionMethod::wenoz:
-        WENOZX1(member, eos, true, m, k, j, is-1, ie+1, w, wl, wr);
-        WENOZX1(member, eos, false, m, k, j, is-1, ie+1, pi, pil, pir);
+        WENOZX1(member, eos, true, m, k, j, il-1, iu+1, w, wl, wr);
+        WENOZX1(member, eos, false, m, k, j, il-1, iu+1, pi, pil, pir);
         break;
       default:
         break;
     }
     member.team_barrier();
 
-    par_for_inner(member, is, ie+1, [&](const int i) {
+    par_for_inner(member, il, iu+1, [&](const int i) {
       srrmhd::ShearStress pi_l;
       pi_l.p11 = pil(srrmhd::IVP11, i);
       pi_l.p22 = pil(srrmhd::IVP22, i);
@@ -316,7 +355,7 @@ void MHD::CalculateViscousFluxes() {
     auto flux2 = uflx.x2f;
     auto pi_flux2 = visc_flx.x2f;
     par_for_outer("viscous_flux2", DevExeSpace(), scratch_size2, scratch_level,
-                  0, nmb1, ks, ke,
+                  0, nmb1, kl, ku,
     KOKKOS_LAMBDA(TeamMember_t member, const int m, const int k) {
       ScrArray2D<Real> w_scr1(member.team_scratch(scratch_level),
                               nmhd_local, ncells1);
@@ -331,7 +370,7 @@ void MHD::CalculateViscousFluxes() {
       ScrArray2D<Real> pi_scr3(member.team_scratch(scratch_level),
                                srrmhd::NVISC, ncells1);
 
-      for (int j = js-1; j <= je+1; ++j) {
+      for (int j = jl-1; j <= ju+1; ++j) {
         auto wl = w_scr1;
         auto wl_jp1 = w_scr2;
         auto wr = w_scr3;
@@ -346,30 +385,30 @@ void MHD::CalculateViscousFluxes() {
         }
         switch (recon) {
           case ReconstructionMethod::dc:
-            DonorCellX2(member, m, k, j, is, ie, w, wl_jp1, wr);
-            DonorCellX2(member, m, k, j, is, ie, pi, pil_jp1, pir);
+            DonorCellX2(member, m, k, j, il, iu, w, wl_jp1, wr);
+            DonorCellX2(member, m, k, j, il, iu, pi, pil_jp1, pir);
             break;
           case ReconstructionMethod::plm:
-            PiecewiseLinearX2(member, m, k, j, is, ie, w, wl_jp1, wr);
-            PiecewiseLinearX2(member, m, k, j, is, ie, pi, pil_jp1, pir);
+            PiecewiseLinearX2(member, m, k, j, il, iu, w, wl_jp1, wr);
+            PiecewiseLinearX2(member, m, k, j, il, iu, pi, pil_jp1, pir);
             break;
           case ReconstructionMethod::ppm4:
           case ReconstructionMethod::ppmx:
             PiecewiseParabolicX2(member, eos, extrema, true,
-                                 m, k, j, is, ie, w, wl_jp1, wr);
+                                 m, k, j, il, iu, w, wl_jp1, wr);
             PiecewiseParabolicX2(member, eos, extrema, false,
-                                 m, k, j, is, ie, pi, pil_jp1, pir);
+                                 m, k, j, il, iu, pi, pil_jp1, pir);
             break;
           case ReconstructionMethod::wenoz:
-            WENOZX2(member, eos, true, m, k, j, is, ie, w, wl_jp1, wr);
-            WENOZX2(member, eos, false, m, k, j, is, ie, pi, pil_jp1, pir);
+            WENOZX2(member, eos, true, m, k, j, il, iu, w, wl_jp1, wr);
+            WENOZX2(member, eos, false, m, k, j, il, iu, pi, pil_jp1, pir);
             break;
           default:
             break;
         }
         member.team_barrier();
-        if (j > js-1) {
-          par_for_inner(member, is, ie, [&](const int i) {
+        if (j > jl-1) {
+          par_for_inner(member, il, iu, [&](const int i) {
             srrmhd::ShearStress pi_l;
             pi_l.p11 = pil(srrmhd::IVP11, i);
             pi_l.p22 = pil(srrmhd::IVP22, i);
@@ -411,7 +450,7 @@ void MHD::CalculateViscousFluxes() {
     auto flux3 = uflx.x3f;
     auto pi_flux3 = visc_flx.x3f;
     par_for_outer("viscous_flux3", DevExeSpace(), scratch_size3, scratch_level,
-                  0, nmb1, js, je,
+                  0, nmb1, jl, ju,
     KOKKOS_LAMBDA(TeamMember_t member, const int m, const int j) {
       ScrArray2D<Real> w_scr1(member.team_scratch(scratch_level),
                               nmhd_local, ncells1);
@@ -426,7 +465,7 @@ void MHD::CalculateViscousFluxes() {
       ScrArray2D<Real> pi_scr3(member.team_scratch(scratch_level),
                                srrmhd::NVISC, ncells1);
 
-      for (int k = ks-1; k <= ke+1; ++k) {
+      for (int k = kl-1; k <= ku+1; ++k) {
         auto wl = w_scr1;
         auto wl_kp1 = w_scr2;
         auto wr = w_scr3;
@@ -441,30 +480,30 @@ void MHD::CalculateViscousFluxes() {
         }
         switch (recon) {
           case ReconstructionMethod::dc:
-            DonorCellX3(member, m, k, j, is, ie, w, wl_kp1, wr);
-            DonorCellX3(member, m, k, j, is, ie, pi, pil_kp1, pir);
+            DonorCellX3(member, m, k, j, il, iu, w, wl_kp1, wr);
+            DonorCellX3(member, m, k, j, il, iu, pi, pil_kp1, pir);
             break;
           case ReconstructionMethod::plm:
-            PiecewiseLinearX3(member, m, k, j, is, ie, w, wl_kp1, wr);
-            PiecewiseLinearX3(member, m, k, j, is, ie, pi, pil_kp1, pir);
+            PiecewiseLinearX3(member, m, k, j, il, iu, w, wl_kp1, wr);
+            PiecewiseLinearX3(member, m, k, j, il, iu, pi, pil_kp1, pir);
             break;
           case ReconstructionMethod::ppm4:
           case ReconstructionMethod::ppmx:
             PiecewiseParabolicX3(member, eos, extrema, true,
-                                 m, k, j, is, ie, w, wl_kp1, wr);
+                                 m, k, j, il, iu, w, wl_kp1, wr);
             PiecewiseParabolicX3(member, eos, extrema, false,
-                                 m, k, j, is, ie, pi, pil_kp1, pir);
+                                 m, k, j, il, iu, pi, pil_kp1, pir);
             break;
           case ReconstructionMethod::wenoz:
-            WENOZX3(member, eos, true, m, k, j, is, ie, w, wl_kp1, wr);
-            WENOZX3(member, eos, false, m, k, j, is, ie, pi, pil_kp1, pir);
+            WENOZX3(member, eos, true, m, k, j, il, iu, w, wl_kp1, wr);
+            WENOZX3(member, eos, false, m, k, j, il, iu, pi, pil_kp1, pir);
             break;
           default:
             break;
         }
         member.team_barrier();
-        if (k > ks-1) {
-          par_for_inner(member, is, ie, [&](const int i) {
+        if (k > kl-1) {
+          par_for_inner(member, il, iu, [&](const int i) {
             srrmhd::ShearStress pi_l;
             pi_l.p11 = pil(srrmhd::IVP11, i);
             pi_l.p22 = pil(srrmhd::IVP22, i);

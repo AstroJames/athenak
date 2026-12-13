@@ -436,8 +436,16 @@ void SRRMHDDecayingTurbulenceHistory(HistoryData *pdata, Mesh *pm) {
   const bool viscosity = pmhd->relativistic_viscosity_data.enabled;
 
   array_sum::GlobalSum total;
-  Kokkos::parallel_reduce("srr_turb_history", Kokkos::MDRangePolicy<DevExeSpace,
-      Kokkos::Rank<4>>({0,ks,js,is}, {nmb,ke+1,je+1,ie+1}),
+#if defined(KOKKOS_ENABLE_CUDA)
+  // Each reduction value holds 64 doubles. Bound the tile to one warp so
+  // diagnostic scratch storage fits within CUDA's per-block shared memory.
+  const auto history_policy = Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>>(
+      {0,ks,js,is}, {nmb,ke+1,je+1,ie+1}, {1,1,4,8});
+#else
+  const auto history_policy = Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>>(
+      {0,ks,js,is}, {nmb,ke+1,je+1,ie+1});
+#endif
+  Kokkos::parallel_reduce("srr_turb_history", history_policy,
   KOKKOS_LAMBDA(int m, int k, int j, int i, array_sum::GlobalSum &sum) {
     const Real idx1 = 1.0/size.d_view(m).dx1;
     const Real idx2 = 1.0/size.d_view(m).dx2;
@@ -791,7 +799,7 @@ void SRRMHDDecayingTurbulenceFinal(ParameterInput *pin, Mesh *pm) {
                 state_file << " " << u(m,n,k,j,i);
               }
               for (int n=0; n<srrmhd::NVISC; ++n) {
-                state_file << " " << visc_u(m,n,k,j,i);
+                state_file << " " << (viscosity ? visc_u(m,n,k,j,i) : 0.0);
               }
               state_file << " " << b1f(m,k,j,i)
                          << " " << b2f(m,k,j,i)
@@ -800,10 +808,16 @@ void SRRMHDDecayingTurbulenceFinal(ParameterInput *pin, Mesh *pm) {
                 state_file << " " << e1f(m,k,j,i)
                            << " " << e2f(m,k,j,i)
                            << " " << e3f(m,k,j,i);
-              } else {
+              } else if (pmhd->is_resistive_rel) {
                 state_file << " " << u(m,srrmhd::IRE1,k,j,i)
                            << " " << u(m,srrmhd::IRE2,k,j,i)
                            << " " << u(m,srrmhd::IRE3,k,j,i);
+              } else {
+                Real ex, ey, ez;
+                srrmhd::IdealElectricField(
+                    w(m,IVX,k,j,i), w(m,IVY,k,j,i), w(m,IVZ,k,j,i),
+                    bcc(m,IBX,k,j,i), bcc(m,IBY,k,j,i), bcc(m,IBZ,k,j,i), ex, ey, ez);
+                state_file << " " << ex << " " << ey << " " << ez;
               }
               for (int n=0; n<3; ++n) {
                 state_file << " " << force(m,n,k,j,i);

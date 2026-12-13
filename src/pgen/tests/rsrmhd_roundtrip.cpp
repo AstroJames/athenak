@@ -383,6 +383,7 @@ void SRRMHDViscousRelaxationErrors(ParameterInput *pin, Mesh *pm) {
   auto *pmhd = pm->pmb_pack->pmhd;
   auto visc_u = Kokkos::create_mirror_view_and_copy(HostMemSpace(), pmhd->visc_u0);
   auto w = Kokkos::create_mirror_view_and_copy(HostMemSpace(), pmhd->w0);
+  auto bcc = Kokkos::create_mirror_view_and_copy(HostMemSpace(), pmhd->bcc0);
   const Real tau = pin->GetReal("mhd", "shear_relaxation_time");
   constexpr Real initial[srrmhd::NVISC] = {
       0.004, -0.001, -0.003, 0.002, -0.0015, 0.01};
@@ -399,9 +400,17 @@ void SRRMHDViscousRelaxationErrors(ParameterInput *pin, Mesh *pm) {
         stress_sum[n] += stress;
         stress_error[n] = std::max(stress_error[n], fabs(stress - exact));
       }
-      electric_sum[0] += w(m, srrmhd::IRE1, indcs.ks, indcs.js, i);
-      electric_sum[1] += w(m, srrmhd::IRE2, indcs.ks, indcs.js, i);
-      electric_sum[2] += w(m, srrmhd::IRE3, indcs.ks, indcs.js, i);
+      if (pmhd->is_resistive_rel) {
+        for (int n = 0; n < 3; ++n) {
+          electric_sum[n] += w(m, srrmhd::IRE1+n, indcs.ks, indcs.js, i);
+        }
+      } else {
+        const int k = indcs.ks, j = indcs.js;
+        Real e[3];
+        srrmhd::IdealElectricField(w(m,IVX,k,j,i), w(m,IVY,k,j,i), w(m,IVZ,k,j,i),
+            bcc(m,IBX,k,j,i), bcc(m,IBY,k,j,i), bcc(m,IBZ,k,j,i), e[0], e[1], e[2]);
+        for (int n = 0; n < 3; ++n) electric_sum[n] += e[n];
+      }
       fluid_error = std::max(fluid_error,
           fabs(w(m, IDN, indcs.ks, indcs.js, i) - 1.0));
       fluid_error = std::max(fluid_error,
@@ -823,7 +832,9 @@ void SRRMHDViscousKHHistory(HistoryData *pdata, Mesh *pm) {
                  + (static_cast<Real>(i-is) + 0.5)*size.d_view(m).dx1;
     const Real y = size.d_view(m).x2min
                  + (static_cast<Real>(j-js) + 0.5)*size.d_view(m).dx2;
-    auto velocity = KOKKOS_LAMBDA(const int jj, const int ii, const int component) {
+    // A local lambda inherits the enclosing kernel's execution space. CUDA
+    // rejects a second extended KOKKOS_LAMBDA nested inside that kernel.
+    auto velocity = [&](const int jj, const int ii, const int component) {
       const Real u1 = w(m, IVX, k, jj, ii);
       const Real u2 = w(m, IVY, k, jj, ii);
       const Real u3 = w(m, IVZ, k, jj, ii);

@@ -16,6 +16,7 @@
 #include "eos/eos.hpp"
 #include "eos/resistive_srmhd.hpp"
 #include "mhd.hpp"
+#include "pgen/pgen.hpp"
 
 #include "coordinates/coordinates.hpp"
 #include "coordinates/cartesian_ks.hpp"
@@ -27,6 +28,13 @@ namespace mhd {
 //  \brief calculate the corner electric fields.
 
 TaskStatus MHD::CornerE(Driver *pdriver, int stage) {
+  if (use_maxwell_edges && pmy_pack->pmesh->multi_d) {
+    MaxwellCornerE(efld);
+    if (pmy_pack->pmesh->pgen->operator_audit_func) {
+      pmy_pack->pmesh->pgen->operator_audit_func(pmy_pack->pmesh,stage);
+    }
+    return TaskStatus::complete;
+  }
   auto &indcs = pmy_pack->pmesh->mb_indcs;
   int is = indcs.is, ie = indcs.ie;
   int js = indcs.js, je = indcs.je;
@@ -449,6 +457,9 @@ TaskStatus MHD::CornerE(Driver *pdriver, int stage) {
     }
   }
 
+  if (pmy_pack->pmesh->pgen->operator_audit_func) {
+    pmy_pack->pmesh->pgen->operator_audit_func(pmy_pack->pmesh,stage);
+  }
   return TaskStatus::complete;
 }
 } // namespace mhd

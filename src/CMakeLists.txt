@@ -79,7 +79,10 @@ add_executable(
 
         mhd/mhd.cpp
         mhd/mhd_corner_e.cpp
+        mhd/mhd_maxwell_edge.cpp
         mhd/mhd_ct.cpp
+        mhd/mhd_ct_budget.cpp
+        mhd/mhd_em_stage_audit.cpp
         mhd/mhd_dual_ct.cpp
         mhd/mhd_fluxes.cpp
         mhd/mhd_fofc.cpp
@@ -127,6 +130,7 @@ add_executable(
         pgen/tests/rsrmhd_current_sheet.cpp
         pgen/tests/rsrmhd_reconnection.cpp
         pgen/tests/rsrmhd_ohmic_decay.cpp
+        pgen/tests/rsrmhd_maxwell_ohm.cpp
         pgen/tests/rsrmhd_charged_vortex.cpp
         pgen/tests/rsrmhd_ect.cpp
         pgen/tests/rsrmhd_decaying_turbulence.cpp

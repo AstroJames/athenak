@@ -394,6 +394,48 @@ FourVector ShearAccelerationContraction(const Real u1, const Real u2, const Real
   return contraction;
 }
 
+// Ideal induction has no independent electric field. Evaluate it at the trial
+// four-velocity, including inside the Newton Jacobian and line search.
+KOKKOS_INLINE_FUNCTION
+void IdealElectricField(Real u1, Real u2, Real u3, Real b1, Real b2, Real b3,
+                        Real &e1, Real &e2, Real &e3) {
+  const Real lor = sqrt(1.0 + SQR(u1) + SQR(u2) + SQR(u3));
+  e1 = (u3*b2 - u2*b3)/lor;
+  e2 = (u1*b3 - u3*b1)/lor;
+  e3 = (u2*b1 - u1*b2)/lor;
+}
+
+// Eulerian derivatives for the ideal Lorentz force in the shear acceleration solve.
+struct IdealMagneticData {
+  Real b[3] = {};
+  Real curl_b[3] = {};
+  Real curl_e[3] = {};
+  Real charge = 0.0;
+};
+
+// J = curl B - dt E = curl B + (dt v) x B - v x curl E.
+// Keeping the displacement current makes the force affine in acceleration and
+// includes the magnetic inertia. This enters only the shear source. The total
+// momentum and energy already include the electromagnetic stress tensor.
+KOKKOS_INLINE_FUNCTION
+FourVector IdealMatterFourForce(const IdealMagneticData &em, const Real v[3],
+                               const Real dt_v[3]) {
+  Real current[3];
+  for (int i = 0; i < 3; ++i) {
+    const int j = (i+1)%3, k = (i+2)%3;
+    current[i] = em.curl_b[i] + dt_v[j]*em.b[k] - dt_v[k]*em.b[j]
+               - v[j]*em.curl_e[k] + v[k]*em.curl_e[j];
+  }
+  FourVector force;
+  for (int i = 0; i < 3; ++i) {
+    const int j = (i+1)%3, k = (i+2)%3;
+    force.v[i+1] = (current[j] - em.charge*v[j])*em.b[k]
+                 - (current[k] - em.charge*v[k])*em.b[j];
+    force.v[0] += v[i]*force.v[i+1];
+  }
+  return force;
+}
+
 //----------------------------------------------------------------------------------------
 //! \brief Exact 3D gamma-law momentum residual after eliminating time derivatives.
 //!
@@ -408,8 +450,9 @@ bool ShearAccelerationResidual(
     const Real u1, const Real u2, const Real u3, const Real pressure,
     const Real enthalpy_density, const Real gamma, const Real dynamic_viscosity,
     const Real tau, const ShearStress &pi, const ShearGradient3D &gradient,
-    const FourVector &four_force, const FourVector &acceleration,
-    Real residual[3], ShearStress &sigma) {
+    const FourVector &external_force, const FourVector &acceleration,
+    Real residual[3], ShearStress &sigma,
+    const IdealMagneticData *ideal = nullptr) {
   if (!(pressure > 0.0) || !(enthalpy_density > 0.0) || !(gamma > 1.0)
       || !(tau > 0.0)) return false;
   const Real lor = sqrt(1.0 + SQR(u1) + SQR(u2) + SQR(u3));
@@ -482,6 +525,8 @@ bool ShearAccelerationResidual(
     for (int i = 0; i < 3; ++i) div_pi[i+1] += spatial_dpi[d][d][i];
   }
 
+  const FourVector four_force = ideal ? IdealMatterFourForce(*ideal, v, dt_v)
+                                      : external_force;
   const Real pi_sigma = ShearTensorInnerProduct(u1, u2, u3, pi, sigma);
   const Real u_dot_force = -lor*four_force.v[0] + u1*four_force.v[1]
                          + u2*four_force.v[2] + u3*four_force.v[3];
@@ -513,13 +558,14 @@ bool SolveShearAcceleration(
     const Real u1, const Real u2, const Real u3, const Real pressure,
     const Real enthalpy_density, const Real gamma, const Real dynamic_viscosity,
     const Real tau, const ShearStress &pi, const ShearGradient3D &gradient,
-    const FourVector &four_force, FourVector &acceleration, ShearStress &sigma) {
+    const FourVector &four_force, FourVector &acceleration, ShearStress &sigma,
+    const IdealMagneticData *ideal = nullptr) {
   FourVector zero_acceleration;
   Real constant[3];
   ShearStress scratch_sigma;
   if (!ShearAccelerationResidual(
           u1, u2, u3, pressure, enthalpy_density, gamma, dynamic_viscosity, tau,
-          pi, gradient, four_force, zero_acceleration, constant, scratch_sigma)) {
+          pi, gradient, four_force, zero_acceleration, constant, scratch_sigma, ideal)) {
     return false;
   }
   Real matrix[3][3];
@@ -531,7 +577,7 @@ bool SolveShearAcceleration(
     Real value[3];
     if (!ShearAccelerationResidual(
             u1, u2, u3, pressure, enthalpy_density, gamma, dynamic_viscosity,
-            tau, pi, gradient, four_force, basis, value, scratch_sigma)) return false;
+            tau, pi, gradient, four_force, basis, value, scratch_sigma, ideal)) return false;
     for (int row = 0; row < 3; ++row) matrix[row][col] = value[row] - constant[row];
   }
   Real rhs[3] = {-constant[0], -constant[1], -constant[2]};
@@ -546,7 +592,7 @@ bool SolveShearAcceleration(
   Real residual[3];
   return ShearAccelerationResidual(
       u1, u2, u3, pressure, enthalpy_density, gamma, dynamic_viscosity, tau,
-      pi, gradient, four_force, acceleration, residual, sigma);
+      pi, gradient, four_force, acceleration, residual, sigma, ideal);
 }
 
 //----------------------------------------------------------------------------------------
@@ -882,12 +928,17 @@ bool ImplicitViscousPrimitiveResidual(
     const ShearStress &pi_star, const ShearStress &pi_ns,
     const Real shear_dt_over_tau, const Real shear_chi_max,
     const bool fixed_spatial_shear, const Real u1, const Real u2, const Real u3,
-    Real &f1, Real &f2, Real &f3, SRRMHDPrim1D &w, ShearStress &pi) {
+    Real &f1, Real &f2, Real &f3, SRRMHDPrim1D &w, ShearStress &pi,
+    const bool ideal_ohm = false) {
   if (!(u.d > 0.0) || !(eos.gamma > 1.0)) return false;
 
   const Real lor = sqrt(1.0 + SQR(u1) + SQR(u2) + SQR(u3));
-  ImplicitElectricField(u1, u2, u3, ex_star, ey_star, ez_star, u.bx, u.by, u.bz,
-                        electric_kappa, w.ex, w.ey, w.ez);
+  if (ideal_ohm) {
+    IdealElectricField(u1, u2, u3, u.bx, u.by, u.bz, w.ex, w.ey, w.ez);
+  } else {
+    ImplicitElectricField(u1, u2, u3, ex_star, ey_star, ez_star, u.bx, u.by, u.bz,
+                          electric_kappa, w.ex, w.ey, w.ez);
+  }
   if (fixed_spatial_shear) {
     pi = pi_star;
   } else {
@@ -947,7 +998,7 @@ bool ImplicitViscousPrimitiveResidual(
 //----------------------------------------------------------------------------------------
 //! \brief Coupled local recovery with block-eliminated electric and shear relaxation.
 //!
-//! For every trial spatial four-velocity, E is obtained from the existing analytic
+//! For every trial spatial four-velocity, E is obtained from ideal induction or the analytic
 //! Ohmic inverse and pi from the fixed-velocity backward-Euler relaxation.  Their
 //! temporal energy-momentum shares are then removed from the fixed total conserved
 //! state.  Only the three velocity residuals enter the damped Newton solve.
@@ -959,7 +1010,7 @@ bool SingleC2P_IdealSRRMHDImplicitViscous(
     const ShearStress &pi_star, const ShearStress &pi_ns,
     const Real shear_dt_over_tau, const Real shear_chi_max,
     const bool fixed_spatial_shear, const SRRMHDPrim1D &guess, SRRMHDPrim1D &w,
-    ShearStress &pi, int &iter_used) {
+    ShearStress &pi, int &iter_used, const bool ideal_ohm = false) {
   constexpr int max_iterations = 30;
   constexpr int max_backtracks = 10;
   const Real tolerance = (sizeof(Real) == sizeof(float)) ? 2.0e-6 : 2.0e-12;
@@ -971,7 +1022,7 @@ bool SingleC2P_IdealSRRMHDImplicitViscous(
   if (!ImplicitViscousPrimitiveResidual(
           u, eos, ex_star, ey_star, ez_star, electric_kappa, pi_star, pi_ns,
           shear_dt_over_tau, shear_chi_max, fixed_spatial_shear, velocity[0],
-          velocity[1], velocity[2], residual[0], residual[1], residual[2], w, pi)) {
+          velocity[1], velocity[2], residual[0], residual[1], residual[2], w, pi, ideal_ohm)) {
     return false;
   }
 
@@ -993,11 +1044,11 @@ bool SingleC2P_IdealSRRMHDImplicitViscous(
       const bool plus_ok = ImplicitViscousPrimitiveResidual(
           u, eos, ex_star, ey_star, ez_star, electric_kappa, pi_star, pi_ns,
           shear_dt_over_tau, shear_chi_max, fixed_spatial_shear, plus[0], plus[1],
-          plus[2], fplus[0], fplus[1], fplus[2], scratch_w, scratch_pi);
+          plus[2], fplus[0], fplus[1], fplus[2], scratch_w, scratch_pi, ideal_ohm);
       const bool minus_ok = ImplicitViscousPrimitiveResidual(
           u, eos, ex_star, ey_star, ez_star, electric_kappa, pi_star, pi_ns,
           shear_dt_over_tau, shear_chi_max, fixed_spatial_shear, minus[0], minus[1],
-          minus[2], fminus[0], fminus[1], fminus[2], scratch_w, scratch_pi);
+          minus[2], fminus[0], fminus[1], fminus[2], scratch_w, scratch_pi, ideal_ohm);
       for (int row = 0; row < 3; ++row) {
         if (plus_ok && minus_ok) {
           jacobian[row][col] = (fplus[row] - fminus[row])/(2.0*step);
@@ -1028,7 +1079,7 @@ bool SingleC2P_IdealSRRMHDImplicitViscous(
           u, eos, ex_star, ey_star, ez_star, electric_kappa, pi_star, pi_ns,
           shear_dt_over_tau, shear_chi_max, fixed_spatial_shear, trial[0], trial[1],
           trial[2], trial_residual[0], trial_residual[1], trial_residual[2],
-          trial_w, trial_pi);
+          trial_w, trial_pi, ideal_ohm);
       Real trial_norm = 2.0*residual_norm;
       if (trial_ok) {
         trial_norm = fmax(fabs(trial_residual[0]),

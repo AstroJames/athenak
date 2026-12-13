@@ -21,7 +21,8 @@ void LLF_SR(TeamMember_t const &member, const EOS_Data &eos,
      const int m, const int k, const int j, const int il, const int iu, const int ivx,
      const ScrArray2D<Real> &wl, const ScrArray2D<Real> &wr,
      const ScrArray2D<Real> &bl, const ScrArray2D<Real> &br, const DvceArray4D<Real> &bx,
-     DvceArray5D<Real> flx, DvceArray4D<Real> ey, DvceArray4D<Real> ez) {
+     DvceArray5D<Real> flx, DvceArray4D<Real> ey, DvceArray4D<Real> ez,
+     const bool causal_shear) {
   int ivy = IVX + ((ivx-IVX)+1)%3;
   int ivz = IVX + ((ivx-IVX)+2)%3;
   int iby = ((ivx-IVX) + 1)%3;
@@ -52,7 +53,7 @@ void LLF_SR(TeamMember_t const &member, const EOS_Data &eos,
 
     // Call LLF solver on single interface state
     MHDCons1D flux;
-    SingleStateLLF_SRMHD(wli,wri,bxi,eos,flux);
+    SingleStateLLF_SRMHD(wli,wri,bxi,eos,flux,causal_shear);
 
     // Store results in 3D array of fluxes
     flx(m,IDN,k,j,i) = flux.d;

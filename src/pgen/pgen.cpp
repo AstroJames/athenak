@@ -99,6 +99,8 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm) :
     ResistiveSRMHDReconnection(pin, false);
   } else if (pgen_fun_name.compare("rsrmhd_ohmic_decay") == 0) {
     ResistiveSRMHDOhmicDecay(pin, false);
+  } else if (pgen_fun_name.compare("rsrmhd_maxwell_ohm") == 0) {
+    ResistiveSRMHDMaxwellOhm(pin, false);
   } else if (pgen_fun_name.compare("rsrmhd_charged_vortex") == 0) {
     ResistiveSRMHDChargedVortex(pin, false);
   } else if (pgen_fun_name.compare("rsrmhd_ect") == 0) {
@@ -589,15 +591,18 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
         myoffset += data_size;
       }
     }
+    // Transfer the contiguous checkpoint buffer before splitting its variable
+    // slices on the device. On host backends this mirror aliases ccin.
+    auto restart_mhd = Kokkos::create_mirror_view_and_copy(DevMemSpace(), ccin);
     Kokkos::deep_copy(Kokkos::subview(pmhd->u0, std::make_pair(0,nmb), Kokkos::ALL,
                       Kokkos::ALL, Kokkos::ALL, Kokkos::ALL),
-                      Kokkos::subview(ccin, std::make_pair(0,nmb),
+                      Kokkos::subview(restart_mhd, std::make_pair(0,nmb),
                       std::make_pair(0,nmhd_state), Kokkos::ALL, Kokkos::ALL,
                       Kokkos::ALL));
     if (nvisc > 0) {
       Kokkos::deep_copy(Kokkos::subview(pmhd->visc_u0, std::make_pair(0,nmb),
                         Kokkos::ALL, Kokkos::ALL, Kokkos::ALL, Kokkos::ALL),
-                        Kokkos::subview(ccin, std::make_pair(0,nmb),
+                        Kokkos::subview(restart_mhd, std::make_pair(0,nmb),
                         std::make_pair(nmhd_state,nmhd), Kokkos::ALL, Kokkos::ALL,
                         Kokkos::ALL));
     }
@@ -859,16 +864,17 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
         myoffset += data_size;
       }
     }
+    auto restart_force = Kokkos::create_mirror_view_and_copy(DevMemSpace(), ccin);
     Kokkos::deep_copy(Kokkos::subview(pturb->force, std::make_pair(0,nmb),
                       Kokkos::ALL, Kokkos::ALL, Kokkos::ALL, Kokkos::ALL),
-                      Kokkos::subview(ccin, std::make_pair(0,nmb),
+                      Kokkos::subview(restart_force, std::make_pair(0,nmb),
                       std::make_pair(0,3), Kokkos::ALL, Kokkos::ALL, Kokkos::ALL));
     if (restart_version >= 1) {
       for (int c=0; c<pturb->num_components; ++c) {
         Kokkos::deep_copy(Kokkos::subview(pturb->force_component, c,
                           std::make_pair(0,nmb), Kokkos::ALL, Kokkos::ALL,
                           Kokkos::ALL, Kokkos::ALL),
-                          Kokkos::subview(ccin, std::make_pair(0,nmb),
+                          Kokkos::subview(restart_force, std::make_pair(0,nmb),
                           std::make_pair(3*(c+1),3*(c+2)), Kokkos::ALL,
                           Kokkos::ALL, Kokkos::ALL));
       }
@@ -1000,6 +1006,8 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
     ResistiveSRMHDReconnection(pin, true);
   } else if (pgen_fun_name.compare("rsrmhd_ohmic_decay") == 0) {
     ResistiveSRMHDOhmicDecay(pin, true);
+  } else if (pgen_fun_name.compare("rsrmhd_maxwell_ohm") == 0) {
+    ResistiveSRMHDMaxwellOhm(pin, true);
   } else if (pgen_fun_name.compare("rsrmhd_charged_vortex") == 0) {
     ResistiveSRMHDChargedVortex(pin, true);
   } else if (pgen_fun_name.compare("rsrmhd_ect") == 0) {

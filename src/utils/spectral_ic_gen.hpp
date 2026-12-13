@@ -61,6 +61,9 @@ class SpectralICGenerator {
 
   int mode_count;  // number of modes (set in constructor, public for diagnostics)
 
+  // NVCC requires member functions containing extended CUDA lambdas to be public.
+  void PrecomputeTrigTables();
+
  private:
   MeshBlockPack *pmy_pack;
 
@@ -100,7 +103,6 @@ class SpectralICGenerator {
 
   void CountModes();
   void GenerateModeCoefficients();
-  void PrecomputeTrigTables();
 };
 
 //----------------------------------------------------------------------------------------

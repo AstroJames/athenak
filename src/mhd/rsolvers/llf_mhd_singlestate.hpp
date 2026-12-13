@@ -93,7 +93,7 @@ void SingleStateLLF_MHD(const MHDPrim1D &wl, const MHDPrim1D &wr, const Real &bx
 
 KOKKOS_INLINE_FUNCTION
 void SingleStateLLF_SRMHD(const MHDPrim1D &wl, const MHDPrim1D &wr, const Real &bxi,
-                          const EOS_Data &eos, MHDCons1D &flux) {
+                          const EOS_Data &eos, MHDCons1D &flux, const bool causal_shear=false) {
   // Calculate 4-magnetic field in left state
   Real gam_l = sqrt(1.0 + SQR(wl.vx) + SQR(wl.vy) + SQR(wl.vz));
   Real b_l[4];
@@ -125,7 +125,8 @@ void SingleStateLLF_SRMHD(const MHDPrim1D &wl, const MHDPrim1D &wr, const Real &
   // Calculate extremal wavespeeds
   Real lambda_l = fmin(lm_l, lm_r);  // (MB 55)
   Real lambda_r = fmax(lp_l, lp_r);  // (MB 55)
-  Real lambda = fmax(lambda_r, -lambda_l);
+  // Match the unit speed used for the shear contribution to the total flux.
+  Real lambda = causal_shear ? 1.0 : fmax(lambda_r, -lambda_l);
 
   // Calculate conserved quantities in L region (MUB 8)
   MHDCons1D consl;
