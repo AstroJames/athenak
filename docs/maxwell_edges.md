@@ -35,19 +35,18 @@ averaging limits the tested full spatial method to approximately second order.
 
 ## Fallback and task order
 
-Dedicated kernels reconstruct only the auxiliary electric face means from the
-stage primitives. The ordinary face-flux loops and their ranges remain unchanged.
+For `gs_c`, the LLF face sweep saves the two undamped electric means
+before adding the magnetic jumps. The `maxwell` option needs a wider
+transverse stencil and reconstructs its face means in separate kernels.
 The stage's first-order-correction flags are retained until the edge task. An
 edge incident on any flagged cell uses the complete donor-cell Maxwell formula:
 the four-cell electric mean and donor jumps of the native magnetic faces.
 Forced fallback therefore reproduces donor-cell edges term by term.
 
-For multidimensional Maxwell runs with FOFC and viscosity, viscous fluxes cover
-the same one-cell prediction halo as the ordinary fluxes. The ghost predictor
-then includes the viscous contributions used by neighbouring owner cells. The
-active-face formulas and the default GS07 and one-dimensional ranges are
-unchanged. The existing approximate FOFC magnetic predictor is retained; this
-port does not establish a positivity theorem.
+With FOFC, every relativistic viscous run computes the one-cell flux halo
+needed by the predictor, including one-dimensional and GS07 runs. This
+keeps the fallback decision consistent across block boundaries. The
+magnetic predictor is approximate and does not guarantee positivity.
 
 The edge field passes through the existing shared-edge exchange before CT.
 Consequently every adjacent face uses the same edge field and the discrete
@@ -69,6 +68,7 @@ python tst/scripts/srmhd/rsrmhd_maxwell_edge_validation.py \
   --binary build/src/athena --output /path/to/new/results --mpi
 ```
 
+Run once with `--edge gs_c` and once with `--edge maxwell` in separate directories.
 Supply `--baseline /path/to/prechange/athena` to verify ideal solutions remain
 bitwise unchanged. The test also runs through AthenaK's regression runner.
 It checks the independent native-field Maxwell symbol and original ARS443

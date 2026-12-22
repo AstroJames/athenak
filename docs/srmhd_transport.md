@@ -20,7 +20,9 @@ Use a fresh output directory for each model.
 ~~~
 
 For a visco-resistive comparison, append
-`mhd/resistive_rel=true mhd/resistivity=2.5819888974716114e-5 mhd/resistive_edge=maxwell`.
+`mhd/resistive_rel=true mhd/resistivity=2.5819888974716114e-5 mhd/resistive_edge=gs_c`.
+Use `mhd/resistive_edge=maxwell` for the alternative edge interpolation.
+Both [edge methods](maxwell_edges.md) require cell-centred electric fields.
 For a resistive-only comparison append those options and
 `mhd/relativistic_viscosity=false`. For the ideal control use
 `mhd/relativistic_viscosity=false time/integrator=rk3` on the original example.
@@ -28,6 +30,13 @@ Compare histories at common physical times. The ideal solver uses the fast
 magnetosonic bound, so its step count can differ. A shared random seed alone
 does not guarantee identical forcing at a fixed physical time. Each model
 requires its own initial conditions or matching restart layout.
+
+For driven and antenna boxes, the Ohmic history integrates the comoving
+electric invariant divided by the local resistivity at the accepted state.
+The box-frame electromagnetic work uses the current dotted with the electric
+field and can differ from this integral. Set `write_final_profile=false`
+in `<problem>` for `rsrmhd_decaying_turbulence` to skip the final per-cell
+text profile while retaining the safety diagnostics and requested state dumps.
 
 ## Viscous ideal conductors
 
