@@ -16,6 +16,12 @@ def run(**kwargs):
         os.remove(model_file)
     athena.run('tests/rsrmhd_roundtrip.athinput', [])
 
+    athena.run('tests/rsrmhd_coupled_restart.athinput', [
+        'job/basename=nonuniform', 'problem/profile_name=nonuniform',
+        'problem/restart_state_name=nonuniform_state',
+        'time/integrator=imex3_ars443', 'mhd/resistivity_model=charge_starvation',
+    ])
+
     for electric_ct in (False, True):
         layout = 'face' if electric_ct else 'cell'
         for block_size in (16, 8):
@@ -45,6 +51,22 @@ def run(**kwargs):
 
 def analyze():
     logger.debug('Analyzing test ' + __name__)
+    # Recompute the final volume integral from independent primitive and state dumps.
+    profile = np.loadtxt('build/src/nonuniform-profile.dat')
+    state = np.loadtxt('build/src/nonuniform_state.dat')
+    if not np.array_equal(profile[:, :3], state[:, :3]):
+        return False
+    v, b, e = profile[:, 3:6], profile[:, 6:9], state[:, 8:11]
+    ev = np.sum(e*v, axis=1)
+    field = e + np.cross(v, b)
+    e2 = (np.sum(field**2, axis=1) - ev**2)/(1.0 - np.sum(v**2, axis=1))
+    eta = np.linalg.norm(field - ev[:, None]*v, axis=1)/profile[:, 12]
+    expected = np.mean(e2 / np.maximum(5.0e-5, eta))
+    measured = np.loadtxt('build/src/nonuniform.user.hst')[-1, 35]
+    if not np.isclose(measured, expected, rtol=1.0e-9, atol=1.0e-14):
+        logger.warning('Nonuniform Ohmic history: %g vs %g', measured, expected)
+        return False
+
     model = np.loadtxt('build/src/rsrmhd_resistivity_model-errs.dat')
     if model.shape != (2,) or model[0] > 2.0e-15 or model[1] != 1.0e-8:
         logger.warning('Local resistivity evaluator failed: %s', model)

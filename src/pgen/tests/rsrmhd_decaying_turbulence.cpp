@@ -23,6 +23,7 @@
 #include "eos/resistive_srmhd.hpp"
 #include "mhd/mhd.hpp"
 #include "mhd/relativistic_viscosity.hpp"
+#include "mhd/resistivity_model.hpp"
 #include "outputs/outputs.hpp"
 #include "pgen/pgen.hpp"
 #include "srcterms/antenna_driver.hpp"
@@ -429,7 +430,7 @@ void SRRMHDDecayingTurbulenceHistory(HistoryData *pdata, Mesh *pm) {
   const int ks = indcs.ks, ke = indcs.ke;
   const int nmb = pm->pmb_pack->nmb_thispack;
   const Real gamma = pmhd->peos->eos_data.gamma;
-  const Real resistivity = pmhd->resistivity;
+  const auto resistivity = pmhd->resistivity_data;
   const Real shear_nu = pmhd->relativistic_viscosity_data.nu;
   const bool three_d = pm->three_d;
   const bool resistive = pmhd->is_resistive_rel;
@@ -553,8 +554,13 @@ void SRRMHDDecayingTurbulenceHistory(HistoryData *pdata, Mesh *pm) {
     const Real efluid3 = ez + vx*by - vy*bx;
     const Real ecom2 = SQR(lor)*(SQR(efluid1) + SQR(efluid2)
                        + SQR(efluid3) - SQR(edotv));
-    const Real q_ohm = (resistive && resistivity > 0.0)
-        ? fmax(0.0, ecom2)/resistivity : 0.0;
+    // Evaluate the same local law as the solver, here at the accepted history state.
+    Real q_ohm = 0.0;
+    if (resistive && (driven || antenna)) {
+      const Real eta = srrmhd::EvaluateResistivity(
+          resistivity, rho, u1, u2, u3, ex, ey, ez, bx, by, bz);
+      q_ohm = fmax(0.0, ecom2)/eta;
+    }
     const Real eta_shear = enthalpy*shear_nu;
     const Real q_visc = (viscosity && eta_shear > 0.0)
         ? shear2/(2.0*eta_shear) : 0.0;
