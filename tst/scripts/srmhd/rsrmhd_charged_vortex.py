@@ -87,7 +87,9 @@ def analyze():
     if np.any(p_rates < (1.3, 1.8)):
         logger.warning('Pressure-equilibrium convergence regressed: %s', p_rates)
         return False
-    if np.any(evolved[:, 6] > 2.0e-13) or np.any(evolved[:, 7:10] != 0.0):
+    # Allow roundoff in half-turn symmetry, as in the face-centred vortex test.
+    if np.any(evolved[:, 6] > 2.0e-13) or np.any(evolved[:, 7] != 0.0) or \
+            np.any(evolved[:, 8] > 5.0e-14) or np.any(evolved[:, 9] != 0.0):
         logger.warning('The evolved vortex broke Gauss balance, divB, parity, or '
                        'recovery: %s', evolved[:, 6:10])
         return False
