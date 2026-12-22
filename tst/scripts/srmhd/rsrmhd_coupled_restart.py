@@ -37,9 +37,13 @@ def _run_variant(name, electric_ct, components):
         'job/basename=' + split,
         'problem/profile_name=' + split,
         'problem/restart_state_name=' + split + '_state',
+        'problem/write_final_profile=false',
         'time/nlim=2',
     ] + common)
 
+    if (os.path.exists('build/src/' + split + '-profile.dat') or
+            not os.path.exists('build/src/' + split + '-forcing.dat')):
+        raise RuntimeError('Disabling the final profile must preserve safety diagnostics')
     checkpoints = sorted(glob.glob('build/src/rst/' + split + '.*.rst'))
     if not checkpoints:
         raise RuntimeError('No coupled restart checkpoint was written for ' + name)

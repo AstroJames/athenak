@@ -687,19 +687,23 @@ void SRRMHDDecayingTurbulenceFinal(ParameterInput *pin, Mesh *pm) {
   auto &indcs = pm->mb_indcs;
   const bool three_d = pm->three_d;
   const bool viscosity = pmhd->relativistic_viscosity_data.enabled;
+  const bool write_profile = pin->GetOrAddBoolean("problem", "write_final_profile", true);
   std::string base_name = pin->GetOrAddString(
       "problem", "profile_name", "rsrmhd_decaying_turbulence");
-  std::string name = base_name;
-  if (global_variable::nranks > 1) {
-    name += "-rank" + std::to_string(global_variable::my_rank);
+  std::ofstream file;
+  if (write_profile) {
+    std::string name = base_name;
+    if (global_variable::nranks > 1) {
+      name += "-rank" + std::to_string(global_variable::my_rank);
+    }
+    file.open(name + "-profile.dat");
+    if (three_d) {
+      file << "# x y z vx vy vz bx by bz omega_z current_z pi_norm rho eint\n";
+    } else {
+      file << "# x y vx vy bx by bz omega_z current_z pi_norm rho eint\n";
+    }
+    file << std::setprecision(17);
   }
-  std::ofstream file(name + "-profile.dat");
-  if (three_d) {
-    file << "# x y z vx vy vz bx by bz omega_z current_z pi_norm rho eint\n";
-  } else {
-    file << "# x y vx vy bx by bz omega_z current_z pi_norm rho eint\n";
-  }
-  file << std::setprecision(17);
   Real min_rho = std::numeric_limits<Real>::max();
   Real min_eint = std::numeric_limits<Real>::max();
   Real max_lorentz = 0.0;
@@ -710,6 +714,14 @@ void SRRMHDDecayingTurbulenceFinal(ParameterInput *pin, Mesh *pm) {
     for (int k=indcs.ks; k<=kend; ++k) {
       for (int j=indcs.js; j<=indcs.je; ++j) {
         for (int i=indcs.is; i<=indcs.ie; ++i) {
+          const Real u1=w(m,IVX,k,j,i), u2=w(m,IVY,k,j,i);
+          const Real u3=w(m,IVZ,k,j,i);
+          const Real lorentz=sqrt(1.0+SQR(u1)+SQR(u2)+SQR(u3));
+          min_rho=std::min(min_rho,w(m,IDN,k,j,i));
+          min_eint=std::min(min_eint,w(m,IEN,k,j,i));
+          max_lorentz=std::max(max_lorentz,lorentz);
+          if (!write_profile) continue;
+
           auto velocity = [&](int kk, int jj, int ii, int component) {
             const Real u1=w(m,IVX,kk,jj,ii), u2=w(m,IVY,kk,jj,ii);
             const Real u3=w(m,IVZ,kk,jj,ii);
@@ -719,9 +731,6 @@ void SRRMHDDecayingTurbulenceFinal(ParameterInput *pin, Mesh *pm) {
           const Real vx=velocity(k,j,i,IVX);
           const Real vy=velocity(k,j,i,IVY);
           const Real vz=velocity(k,j,i,IVZ);
-          const Real u1=w(m,IVX,k,j,i), u2=w(m,IVY,k,j,i);
-          const Real u3=w(m,IVZ,k,j,i);
-          const Real lorentz=sqrt(1.0+SQR(u1)+SQR(u2)+SQR(u3));
           const Real omega=0.5*idx1*(velocity(k,j,i+1,IVY)
               - velocity(k,j,i-1,IVY))
               - 0.5*idx2*(velocity(k,j+1,i,IVX)
@@ -744,9 +753,6 @@ void SRRMHDDecayingTurbulenceFinal(ParameterInput *pin, Mesh *pm) {
           const Real x=size(m).x1min+(i-indcs.is+0.5)*size(m).dx1;
           const Real y=size(m).x2min+(j-indcs.js+0.5)*size(m).dx2;
           const Real z=size(m).x3min+(k-indcs.ks+0.5)*size(m).dx3;
-          min_rho=std::min(min_rho,w(m,IDN,k,j,i));
-          min_eint=std::min(min_eint,w(m,IEN,k,j,i));
-          max_lorentz=std::max(max_lorentz,lorentz);
           if (three_d) {
             file << x << " " << y << " " << z << " "
                  << vx << " " << vy << " " << vz << " "
@@ -765,7 +771,7 @@ void SRRMHDDecayingTurbulenceFinal(ParameterInput *pin, Mesh *pm) {
       }
     }
   }
-  file.close();
+  if (write_profile) file.close();
 
   // Optional cell-wise state dump used by continuous-versus-restart regressions.
   // Store conserved fluid/E variables, conservative shear, one representative value

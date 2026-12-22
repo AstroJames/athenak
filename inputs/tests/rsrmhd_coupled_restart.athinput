@@ -69,6 +69,7 @@ velocity_rms = 0.0
 magnetic_configuration = uniform_z
 magnetic_rms = 0.0
 plasma_beta = 1.0
+write_final_profile = true
 profile_name = rsrmhd_coupled_restart
 restart_state_name = rsrmhd_coupled_restart_state
 
