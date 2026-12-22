@@ -117,7 +117,16 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
 
   size_t scr_size = (ScrArray2D<Real>::shmem_size(nvars, ncells1) +
                      ScrArray2D<Real>::shmem_size(3, ncells1)) * 2;
-  int scr_level = 0;
+  // Wide blocks can exceed the CUDA shared-memory limit. Keep the same
+  // per-team layout in global scratch when the whole row will not fit.
+  auto scratch_level = [](size_t bytes) {
+#ifdef KOKKOS_ENABLE_CUDA
+    return bytes > static_cast<size_t>(Kokkos::TeamPolicy<>::scratch_size_max(0)) ? 1 : 0;
+#else
+    return 0;
+#endif
+  };
+  int scr_level = scratch_level(scr_size);
   auto &flx1_ = uflx.x1f;
   auto &e31_ = e3x1;
   auto &e21_ = e2x1;
@@ -236,6 +245,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
   if (pmy_pack->pmesh->multi_d) {
     scr_size = (ScrArray2D<Real>::shmem_size(nvars, ncells1) +
                 ScrArray2D<Real>::shmem_size(3, ncells1)) * 3;
+    scr_level = scratch_level(scr_size);
     auto &flx2_ = uflx.x2f;
     auto &by_ = b0.x2f;
     auto &e12_ = e1x2;
@@ -379,6 +389,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
   if (pmy_pack->pmesh->three_d) {
     scr_size = (ScrArray2D<Real>::shmem_size(nvars, ncells1) +
                 ScrArray2D<Real>::shmem_size(3, ncells1)) * 3;
+    scr_level = scratch_level(scr_size);
     auto &flx3_ = uflx.x3f;
     auto &bz_ = b0.x3f;
     auto &e23_ = e2x3;
