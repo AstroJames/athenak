@@ -72,7 +72,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
   auto gs2 = maxwell_face_e.x2f;
   auto audit3 = ct_audit_faces.x3f;
   auto gs3 = maxwell_face_e.x3f;
-  const bool save_gs = use_gs_c && pmy_pack->pmesh->multi_d;
+  const bool save_gs_ = use_gs_c && pmy_pack->pmesh->multi_d;
 
   //--------------------------------------------------------------------------------------
   // Pre-compute cell-centered max eigenvalues for h-correction (if enabled).
@@ -182,6 +182,8 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
     const bool causal_shear = causal_shear_;
     const int phase = audit_phase;
     auto audited = audit1;
+    const bool save_gs = save_gs_;
+    auto gs_face = gs1;
     auto use_hcorr = use_hcorr_;
     auto eta1 = eta1_;
     auto eta2 = eta2_;
@@ -201,7 +203,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
       HLLE_SR(member,eos,indcs,size,coord,m,k,j,il,iu,IVX,wl,wr,bl,br,bx,flx1,e31,e21);
     } else if constexpr (rsolver_method_ == MHD_RSolver::llf_srr) {
       LLF_SRR(member,eos,indcs,size,coord,m,k,j,il,iu,IVX,wl,wr,bl,br,bx,flx1,e31,e21,
-              save_gs, gs1);
+              save_gs, gs_face);
       if (phase) {
         member.team_barrier();
         CaptureCTAuditFaces(member,eos,phase,audited,m,k,j,il,iu,IVX,
@@ -312,6 +314,8 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
           const bool causal_shear = causal_shear_;
           const int phase = audit_phase;
           auto audited = audit2;
+          const bool save_gs = save_gs_;
+          auto gs_face = gs2;
           auto use_hcorr = use_hcorr_;
           auto eta1 = eta1_;
           auto eta2 = eta2_;
@@ -337,7 +341,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
                     m,k,j,is-1,ie+1,IVY,wl,wr,bl,br,by,flx2,e12,e32);
           } else if constexpr (rsolver_method_ == MHD_RSolver::llf_srr) {
             LLF_SRR(member,eos,indcs,size,coord,
-                    m,k,j,is-1,ie+1,IVY,wl,wr,bl,br,by,flx2,e12,e32, save_gs, gs2);
+                    m,k,j,is-1,ie+1,IVY,wl,wr,bl,br,by,flx2,e12,e32, save_gs, gs_face);
             if (phase) {
               member.team_barrier();
               CaptureCTAuditFaces(member,eos,phase,audited,m,k,j,is-1,ie+1,IVY,
@@ -448,6 +452,8 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
           const bool causal_shear = causal_shear_;
           const int phase = audit_phase;
           auto audited = audit3;
+          const bool save_gs = save_gs_;
+          auto gs_face = gs3;
           auto use_hcorr = use_hcorr_;
           auto eta1 = eta1_;
           auto eta2 = eta2_;
@@ -473,7 +479,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
                     m,k,j,is-1,ie+1,IVZ,wl,wr,bl,br,bz,flx3,e23,e13);
           } else if constexpr (rsolver_method_ == MHD_RSolver::llf_srr) {
             LLF_SRR(member,eos,indcs,size,coord,
-                    m,k,j,is-1,ie+1,IVZ,wl,wr,bl,br,bz,flx3,e23,e13, save_gs, gs3);
+                    m,k,j,is-1,ie+1,IVZ,wl,wr,bl,br,bz,flx3,e23,e13, save_gs, gs_face);
             if (phase) {
               member.team_barrier();
               CaptureCTAuditFaces(member,eos,phase,audited,m,k,j,is-1,ie+1,IVZ,
