@@ -13,7 +13,7 @@
 //----------------------------------------------------------------------------------------
 //! \fn DonorCellX1()
 //! \brief For each cell-centered value q(i), returns ql(i+1) and qr(i) over il to iu.
-//! Therefore range of indices for which BOTH L/R states returned is il+1 to il-1
+//! Therefore range of indices for which BOTH L/R states returned is il+1 to iu
 //! This function should be called over [is-1,ie+1] to get BOTH L/R states over [is,ie]
 
 KOKKOS_INLINE_FUNCTION
@@ -23,7 +23,8 @@ void DonorCellX1(TeamMember_t const &member, const int m, const int k, const int
   int nvar = q.extent_int(1);
   for (int n=0; n<nvar; ++n) {
     par_for_inner(member, il, iu, [&](const int i) {
-      ql(n,i+1) = q(m,n,k,j,i);
+      // FOFC can request the last ghost cell for its right state only.
+      if (i+1 < ql.extent_int(1)) ql(n,i+1) = q(m,n,k,j,i);
       qr(n,i  ) = q(m,n,k,j,i);
     });
   }
