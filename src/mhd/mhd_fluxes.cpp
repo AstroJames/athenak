@@ -67,8 +67,12 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
   bool use_hcorr_ = use_hcorr;
   const int audit_phase = ct_audit_phase;
   auto audit1 = ct_audit_faces.x1f;
+  auto gs1 = maxwell_face_e.x1f;
   auto audit2 = ct_audit_faces.x2f;
+  auto gs2 = maxwell_face_e.x2f;
   auto audit3 = ct_audit_faces.x3f;
+  auto gs3 = maxwell_face_e.x3f;
+  const bool save_gs = use_gs_c && pmy_pack->pmesh->multi_d;
 
   //--------------------------------------------------------------------------------------
   // Pre-compute cell-centered max eigenvalues for h-correction (if enabled).
@@ -196,7 +200,8 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
     } else if constexpr (rsolver_method_ == MHD_RSolver::hlle_sr) {
       HLLE_SR(member,eos,indcs,size,coord,m,k,j,il,iu,IVX,wl,wr,bl,br,bx,flx1,e31,e21);
     } else if constexpr (rsolver_method_ == MHD_RSolver::llf_srr) {
-      LLF_SRR(member,eos,indcs,size,coord,m,k,j,il,iu,IVX,wl,wr,bl,br,bx,flx1,e31,e21);
+      LLF_SRR(member,eos,indcs,size,coord,m,k,j,il,iu,IVX,wl,wr,bl,br,bx,flx1,e31,e21,
+              save_gs, gs1);
       if (phase) {
         member.team_barrier();
         CaptureCTAuditFaces(member,eos,phase,audited,m,k,j,il,iu,IVX,
@@ -332,7 +337,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
                     m,k,j,is-1,ie+1,IVY,wl,wr,bl,br,by,flx2,e12,e32);
           } else if constexpr (rsolver_method_ == MHD_RSolver::llf_srr) {
             LLF_SRR(member,eos,indcs,size,coord,
-                    m,k,j,is-1,ie+1,IVY,wl,wr,bl,br,by,flx2,e12,e32);
+                    m,k,j,is-1,ie+1,IVY,wl,wr,bl,br,by,flx2,e12,e32, save_gs, gs2);
             if (phase) {
               member.team_barrier();
               CaptureCTAuditFaces(member,eos,phase,audited,m,k,j,is-1,ie+1,IVY,
@@ -468,7 +473,7 @@ void MHD::CalculateFluxes(Driver *pdriver, int stage) {
                     m,k,j,is-1,ie+1,IVZ,wl,wr,bl,br,bz,flx3,e23,e13);
           } else if constexpr (rsolver_method_ == MHD_RSolver::llf_srr) {
             LLF_SRR(member,eos,indcs,size,coord,
-                    m,k,j,is-1,ie+1,IVZ,wl,wr,bl,br,bz,flx3,e23,e13);
+                    m,k,j,is-1,ie+1,IVZ,wl,wr,bl,br,bz,flx3,e23,e13, save_gs, gs3);
             if (phase) {
               member.team_barrier();
               CaptureCTAuditFaces(member,eos,phase,audited,m,k,j,is-1,ie+1,IVZ,

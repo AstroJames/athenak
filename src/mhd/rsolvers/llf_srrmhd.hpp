@@ -24,7 +24,8 @@ void LLF_SRR(TeamMember_t const &member, const EOS_Data &eos,
      const int m, const int k, const int j, const int il, const int iu, const int ivx,
      const ScrArray2D<Real> &wl, const ScrArray2D<Real> &wr,
      const ScrArray2D<Real> &bl, const ScrArray2D<Real> &br, const DvceArray4D<Real> &bx,
-     DvceArray5D<Real> flx, DvceArray4D<Real> emf_z, DvceArray4D<Real> emf_y) {
+     DvceArray5D<Real> flx, DvceArray4D<Real> emf_z, DvceArray4D<Real> emf_y,
+     const bool save_gs, const DvceArray5D<Real> &face_e) {
   int ivy = IVX + ((ivx-IVX)+1)%3;
   int ivz = IVX + ((ivx-IVX)+2)%3;
   int iby = ((ivx-IVX)+1)%3;
@@ -58,6 +59,13 @@ void LLF_SRR(TeamMember_t const &member, const EOS_Data &eos,
     wri.bx = bx(m, k, j, i);
     wri.by = br(iby, i);
     wri.bz = br(ibz, i);
+
+    // GS uses the undamped electric means and adds native magnetic jumps at
+    // the edge. Store in cyclic order (z,y) relative to this face normal.
+    if (save_gs) {
+      face_e(m, 0, k, j, i) = 0.5*(wli.ez + wri.ez);
+      face_e(m, 1, k, j, i) = 0.5*(wli.ey + wri.ey);
+    }
 
     srrmhd::SRRMHDCons1D flux;
     SingleStateLLF_SRRMHD(wli, wri, eos, flux);

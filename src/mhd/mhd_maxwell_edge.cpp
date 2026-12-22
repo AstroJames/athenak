@@ -18,8 +18,8 @@
 
 namespace mhd {
 
-// Called before FOFC on each stage. The ordinary face-flux kernels remain
-// unchanged: only their independently reconstructed E means are needed here.
+// Reserve stage data before flux reconstruction and FOFC. The GS stencil fits
+// within the LLF face sweep. Maxwell also needs a wider transverse halo.
 void MHD::PrepareMaxwellEdgeData() {
   const int nmb = pmy_pack->nmb_thispack;
   // The conserved/primitive and FOFC arrays may reserve more blocks than this
@@ -29,8 +29,8 @@ void MHD::PrepareMaxwellEdgeData() {
   if (maxwell_fofc.extent_int(0) != nmb_alloc || maxwell_fofc.extent_int(1) != n3
       || maxwell_fofc.extent_int(2) != n2 || maxwell_fofc.extent_int(3) != n1) {
     Kokkos::realloc(maxwell_fofc, nmb_alloc, n3, n2, n1);
+    if (!use_fofc) Kokkos::deep_copy(maxwell_fofc, false);
   }
-  Kokkos::deep_copy(maxwell_fofc, false);
   if (pmy_pack->pmesh->one_d) return;
 
   if (maxwell_face_e.x1f.extent_int(0) != nmb
@@ -41,6 +41,7 @@ void MHD::PrepareMaxwellEdgeData() {
     Kokkos::realloc(maxwell_face_e.x2f, nmb, 2, n3, n2+1, n1);
     Kokkos::realloc(maxwell_face_e.x3f, nmb, 2, n3+1, n2, n1);
   }
+  if (use_gs_c) return;  // LLF_SRR saves the adjacent face means directly.
   const auto &in = pmy_pack->pmesh->mb_indcs;
   const bool three_d = pmy_pack->pmesh->three_d;
   const auto recon = recon_method;
