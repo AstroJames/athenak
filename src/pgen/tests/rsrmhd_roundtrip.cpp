@@ -334,6 +334,14 @@ void ProblemGenerator::ResistiveSRMHDRoundTrip(ParameterInput *pin, const bool r
   });
 
   pmbp->pmhd->peos->PrimToCons(w0, bcc0, u0, is, ie, js, je, ks, ke);
+
+  // Driver::Initialize() will recover w0 from u0.  Preserve the manufactured primitive
+  // state in the MHD-owned diagnostic registers for comparison in the finalizer.
+  pmbp->pmhd->SetSaveWBcc();
+  Kokkos::deep_copy(pmbp->pmhd->wsaved, w0);
+  Kokkos::deep_copy(pmbp->pmhd->bccsaved, bcc0);
+
+  if (!pmbp->pmhd->relativistic_viscosity_data.enabled) return;
   par_for("pgen_rsrmhd_viscous_state", DevExeSpace(), 0, (nmb-1), ks, ke, js, je,
           is, ie, KOKKOS_LAMBDA(int m, int k, int j, int i) {
     Real x = (static_cast<Real>(i-is) + 0.5)/static_cast<Real>(nx1);
@@ -367,12 +375,6 @@ void ProblemGenerator::ResistiveSRMHDRoundTrip(ParameterInput *pin, const bool r
     u0(m, IM3, k, j, i) = state.mz;
     u0(m, IEN, k, j, i) = state.e;
   });
-
-  // Driver::Initialize() will recover w0 from u0.  Preserve the manufactured primitive
-  // state in the MHD-owned diagnostic registers for comparison in the finalizer.
-  pmbp->pmhd->SetSaveWBcc();
-  Kokkos::deep_copy(pmbp->pmhd->wsaved, w0);
-  Kokkos::deep_copy(pmbp->pmhd->bccsaved, bcc0);
 }
 
 //----------------------------------------------------------------------------------------
@@ -1212,9 +1214,11 @@ void SRRMHDRoundTripErrors(ParameterInput *pin, Mesh *pm) {
   SRRMHDImplicitErrors(pm);
   SRRMHDResistivityModelErrors();
   SRRMHDForcingAlgebraErrors();
-  SRRMHDViscosityAlgebraErrors(pm);
-  SRRMHDViscosityKinematicsErrors(pm);
-  SRRMHDViscousImplicitErrors(pm);
+  if (pmhd->relativistic_viscosity_data.enabled) {
+    SRRMHDViscosityAlgebraErrors(pm);
+    SRRMHDViscosityKinematicsErrors(pm);
+    SRRMHDViscousImplicitErrors(pm);
+  }
 }
 
 //----------------------------------------------------------------------------------------
