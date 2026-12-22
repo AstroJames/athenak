@@ -240,11 +240,8 @@ void MHD::CalculateViscousFluxes() {
   auto flux = uflx.x1f;
   auto pi_flux = visc_flx.x1f;
 
-  // The ideal viscous and native-jump predictors flag cells on either side
-  // of a block boundary. Include the viscous fluxes for their one-cell halo.
-  const bool predictor_halo = !is_resistive_rel ||
-                              (use_maxwell_edges && pmy_pack->pmesh->multi_d);
-  const int halo = (predictor_halo && use_fofc) ? 1 : 0;
+  // All relativistic FOFC predictors read the fluxes of a one-cell halo.
+  const int halo = use_fofc ? 1 : 0;
   const int il = is-halo, iu = ie+halo;
   const int jl = pmy_pack->pmesh->multi_d ? js-halo : js;
   const int ju = pmy_pack->pmesh->multi_d ? je+halo : je;

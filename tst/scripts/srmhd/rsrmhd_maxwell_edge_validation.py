@@ -546,6 +546,20 @@ class Harness:
             compare(split, parallel)
             uneven = self.run('localized_mpi3', fixture, split_args, ranks=3)
             compare(split, uneven)
+        # A longitudinal wave puts the viscous predictor on shared 1D faces.
+        fixture = 'tests/rsrmhd_viscous_longitudinal.athinput'
+        args = {'mesh/nx1': 64, 'meshblock/nx1': 64, 'time/nlim': 1, 'mhd/fofc': True,
+                'mhd/pfloor': .33237, 'mhd/resistivity': .01, 'mhd/shear_viscosity': .08,
+                'problem/amplitude': .1}
+        one = self.run('longitudinal_single', fixture, args)
+        assert self.results['runs'][-1]['events']['fofc'] > 0
+        many = self.run('longitudinal_blocks', fixture, {**args, 'meshblock/nx1': 8})
+        compare(one, many)
+        # Reading a partially updated neighbour breaks reflection symmetry.
+        linear = self.run('longitudinal_linear', fixture, {
+            'mesh/nx1': 64, 'meshblock/nx1': 64, 'mhd/linearized_shear_target_1d': True})
+        mx = linear.cons[1, 0, 0]
+        assert np.max(abs(mx + mx[::-1])) < 1.e-12
         return {'natural_fofc_count': count, 'block_errors': errors, 'mpi': self.args.mpi}
 
 

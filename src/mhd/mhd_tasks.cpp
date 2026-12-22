@@ -34,6 +34,16 @@
 #include "dyn_grmhd/dyn_grmhd.hpp"
 
 namespace mhd {
+namespace {
+// The 1D linearized shear target reads adjacent velocities during in-place recovery.
+DvceArray5D<Real> SnapshotForShear(const DvceArray5D<Real> &w, bool needed) {
+  if (!needed) return {};
+  auto snapshot = Kokkos::create_mirror(Kokkos::WithoutInitializing, DevMemSpace(), w);
+  Kokkos::deep_copy(snapshot, w);
+  return snapshot;
+}
+}  // namespace
+
 //----------------------------------------------------------------------------------------
 //! \fn void MHD::AssembleMHDTasks
 //! \brief Adds mhd tasks to appropriate task lists used by time integrators.
@@ -508,6 +518,7 @@ TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
     auto eos = peos->eos_data;
     int failures = 0;
     int max_iterations = 0;
+    const auto old_w = SnapshotForShear(w, viscosity_data.linearized_target_1d);
     Kokkos::parallel_reduce("srrmhd_imex_solve",
     Kokkos::MDRangePolicy<Kokkos::Rank<4>>(DevExeSpace(), {0, 0, 0, 0},
                                            {nmb1+1, n3, n2, n1}),
@@ -561,11 +572,11 @@ TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
           const int ip = (i < n1 - 1) ? i + 1 : i;
           const Real inv_length = (ip > im)
               ? 1.0/(static_cast<Real>(ip - im)*mbsize.d_view(m).dx1) : 0.0;
-          const Real du1_dx = (w(m, IVX, k, j, ip) - w(m, IVX, k, j, im))
+          const Real du1_dx = (old_w(m, IVX, k, j, ip) - old_w(m, IVX, k, j, im))
                               *inv_length;
-          const Real du2_dx = (w(m, IVY, k, j, ip) - w(m, IVY, k, j, im))
+          const Real du2_dx = (old_w(m, IVY, k, j, ip) - old_w(m, IVY, k, j, im))
                               *inv_length;
-          const Real du3_dx = (w(m, IVZ, k, j, ip) - w(m, IVZ, k, j, im))
+          const Real du3_dx = (old_w(m, IVZ, k, j, ip) - old_w(m, IVZ, k, j, im))
                               *inv_length;
           const Real wgas = w(m, IDN, k, j, i) + eos.gamma*w(m, IEN, k, j, i);
           const Real eta_shear = wgas*viscosity_data.nu;
@@ -1404,6 +1415,8 @@ TaskStatus MHD::RecoverViscousPrimitives(
   const bool resistive = is_resistive_rel;
   int failures = 0;
   int max_iterations = 0;
+  const auto old_w = SnapshotForShear(
+      w, !fixed_spatial_shear && viscosity_data.linearized_target_1d);
   Kokkos::parallel_reduce("viscous_srrmhd_c2p",
   Kokkos::MDRangePolicy<Kokkos::Rank<4>>(DevExeSpace(), {0, kl, jl, il},
                                          {nmb1+1, ku+1, ju+1, iu+1}),
@@ -1439,9 +1452,9 @@ TaskStatus MHD::RecoverViscousPrimitives(
       const int ip = (i < n1 - 1) ? i + 1 : i;
       const Real inv_length = (ip > im)
           ? 1.0/(static_cast<Real>(ip - im)*mbsize.d_view(m).dx1) : 0.0;
-      const Real du1_dx = (w(m, IVX, k, j, ip) - w(m, IVX, k, j, im))*inv_length;
-      const Real du2_dx = (w(m, IVY, k, j, ip) - w(m, IVY, k, j, im))*inv_length;
-      const Real du3_dx = (w(m, IVZ, k, j, ip) - w(m, IVZ, k, j, im))*inv_length;
+      const Real du1_dx = (old_w(m, IVX, k, j, ip) - old_w(m, IVX, k, j, im))*inv_length;
+      const Real du2_dx = (old_w(m, IVY, k, j, ip) - old_w(m, IVY, k, j, im))*inv_length;
+      const Real du3_dx = (old_w(m, IVZ, k, j, ip) - old_w(m, IVZ, k, j, im))*inv_length;
       const Real wgas = w(m, IDN, k, j, i) + eos.gamma*w(m, IEN, k, j, i);
       const Real eta_shear = wgas*viscosity_data.nu;
       pi_ns.p11 = -(4.0/3.0)*eta_shear*du1_dx;
