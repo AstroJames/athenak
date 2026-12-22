@@ -65,11 +65,9 @@ def analyze():
         logger.warning('Single/multiblock 3D dual CT differs: %s', data[:, 2:6])
         return False
 
-    # Reference after refreshing physical ghost primitives following every face-E
-    # implicit stage.  This is also the state ordering required for restart equivalence.
-    # Single-MeshBlock reference for the project-wide relativistic EOS choice gamma=4/3.
-    reference = np.array([1.3019933916764955e-2, 6.7439130686073601e-2,
-                          2.6608581067658374e-3, 2.0596043661551128e-2])
+    # Single-block vortex with the corrected IMEX-SSP3 tableau (bd2ebdfc).
+    reference = np.array([1.3760125153508022e-2, 7.1808998030520099e-2,
+                          2.6615636481814938e-3, 2.0550409976347633e-2])
     if not np.allclose(data[0, 2:6], reference, rtol=1.0e-12, atol=1.0e-14):
         logger.warning('3D dual-CT reference solution changed: %s', data[0, 2:6])
         return False

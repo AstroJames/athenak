@@ -646,7 +646,7 @@ TaskStatus MHD::FaceImpRKUpdate(Driver *pdriver, int estage) {
 
  auto sync_active_e = [&]() {
   par_for(
-    "dual_ct_nonuniform_lagged_sync", DevExeSpace(), 0, nmb1, ks, ke,
+    "dual_ct_sync_active_e", DevExeSpace(), 0, nmb1, ks, ke,
     js, je, is, ie, KOKKOS_LAMBDA(int m, int k, int j, int i) {
      Real ec1, ec2, ec3;
      srrmhd::ElectricFaceToCell(e, m, k, j, i, ec1, ec2, ec3);
@@ -807,15 +807,7 @@ TaskStatus MHD::FaceImpRKUpdate(Driver *pdriver, int estage) {
   };
 
   auto finish_stage = [&]() {
-   par_for(
-     "dual_ct_md_final_sync", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
-     KOKKOS_LAMBDA(int m, int k, int j, int i) {
-      Real ec1, ec2, ec3;
-      srrmhd::ElectricFaceToCell(e, m, k, j, i, ec1, ec2, ec3);
-      u(m, srrmhd::IRE1, k, j, i) = ec1;
-      u(m, srrmhd::IRE2, k, j, i) = ec2;
-      u(m, srrmhd::IRE3, k, j, i) = ec3;
-     });
+   if (ect_impl_state != ECTImplicitState::final_cell_recv) sync_active_e();
    ect_impl_state = ECTImplicitState::idle;
    ect_impl_estage = -1;
    ect_picard_iteration = 0;
@@ -1091,6 +1083,21 @@ TaskStatus MHD::FaceImpRKUpdate(Driver *pdriver, int estage) {
 
   if (ect_impl_state == ECTImplicitState::final_face_recv) {
    TaskStatus tstat = FinishElectricFaceExchange(e);
+   if (tstat != TaskStatus::complete) return tstat;
+   // The weighted endpoint changes cell E and shear after the last Picard
+   // exchange. Refresh their internal ghosts before the next primitive recovery.
+   if (!diagonal_solve) {
+    sync_active_e();
+    tstat = StartElectricCellExchange();
+    if (tstat != TaskStatus::complete) return tstat;
+    ect_impl_state = ECTImplicitState::final_cell_recv;
+    return TaskStatus::incomplete;
+   }
+   return finish_stage();
+  }
+
+  if (ect_impl_state == ECTImplicitState::final_cell_recv) {
+   TaskStatus tstat = FinishElectricCellExchange();
    if (tstat != TaskStatus::complete) return tstat;
    return finish_stage();
   }

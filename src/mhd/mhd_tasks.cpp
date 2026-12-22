@@ -1264,6 +1264,8 @@ TaskStatus MHD::FinishElectricCellExchange() {
                       Kokkos::ALL, Kokkos::ALL));
   }
 
+  // The regular tasks apply physical boundaries and recover this endpoint next.
+  if (ect_impl_state == ECTImplicitState::final_cell_recv) return TaskStatus::complete;
   auto &indcs = pmy_pack->pmesh->mb_indcs;
   const int n1m1 = indcs.nx1 + 2 * indcs.ng - 1;
   const int n2m1 = (indcs.nx2 > 1) ? indcs.nx2 + 2 * indcs.ng - 1 : 0;

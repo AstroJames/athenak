@@ -48,7 +48,7 @@ enum class MHD_RSolver {advect, llf, hlle, hlld, roe,   // non-relativistic
 // completion is polled on successive task-list passes rather than on the host.
 enum class ECTImplicitState {idle, lagged_cell_recv, star_face_recv, picard_compute,
                              picard_face_recv, picard_cell_recv, picard_reduce,
-                             final_average_recv, final_face_recv};
+                             final_average_recv, final_face_recv, final_cell_recv};
 
 //----------------------------------------------------------------------------------------
 //! \struct MHDTaskIDs
