@@ -169,7 +169,7 @@ def localized(h):
                'mhd/reconstruct': 'wenoz', 'mhd/fofc': True,
                'mhd/shear_viscosity': .001, 'mhd/shear_relaxation_time': .05,
                'mhd/pfloor': .025, 'problem/shear_four_velocity': 3., 'problem/shear_width': .01,
-               'problem/perturbation': .1, 'problem/pressure': .1,
+               'problem/perturbation': .1, 'problem/pressure': .1/3.,  # e_int = 0.1
                'problem/background_b1': .13, 'problem/background_b2': -.07,
                'problem/background_b3': .11, 'problem/viscous_profile_name': 'none'}
     single = h.run('kh', fixture, options)

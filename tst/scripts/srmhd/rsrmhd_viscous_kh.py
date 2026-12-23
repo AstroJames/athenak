@@ -11,6 +11,15 @@ logger = logging.getLogger('athena' + __name__[7:])
 
 def run(**kwargs):
     logger.debug('Running test ' + __name__)
+    # At rest with zero fields, the conserved energy E-D is p/(gamma-1).
+    athena.run('tests/rsrmhd_viscous_kh.athinput', [
+        'job/basename=rsrmhd_kh_pressure', 'time/nlim=0',
+        'mesh/nx1=16', 'mesh/nx2=16', 'meshblock/nx1=16', 'meshblock/nx2=16',
+        'problem/shear_four_velocity=0', 'problem/perturbation=0',
+        'mhd/gamma=1.5', 'problem/pressure=2.0',
+        'problem/viscous_diagnostic_name=rsrmhd_kh_pressure',
+    ])
+
     for name, viscosity in (('inviscid', 0.0), ('viscous', 0.02)):
         ideal_overrides = [] if viscosity > 0.0 else [
             'time/integrator=rk3',
@@ -61,6 +70,11 @@ def run(**kwargs):
 
 def analyze():
     logger.debug('Analyzing test ' + __name__)
+    initial = np.loadtxt('build/src/rsrmhd_kh_pressure-errs.dat')
+    if not np.isclose(initial[2], 2.0 / (1.5 - 1.0), rtol=1.e-12, atol=0.0):
+        logger.warning('Incorrect KH internal energy at rest: %g', initial[2])
+        return False
+
     inviscid = np.loadtxt('build/src/rsrmhd_kh_inviscid-errs.dat')
     viscous = np.loadtxt('build/src/rsrmhd_kh_viscous-errs.dat')
     fofc_dc = np.loadtxt('build/src/rsrmhd_kh_fofc_dc-errs.dat')

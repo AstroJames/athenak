@@ -154,8 +154,9 @@ void ProblemGenerator::ResistiveSRMHDRoundTrip(ParameterInput *pin, const bool r
         ? pin->GetOrAddReal("problem", "perturbation_width", 0.05) : 1.0;
     const Real kh_density_contrast = kh_test
         ? pin->GetOrAddReal("problem", "density_contrast", 1.0) : 0.0;
-    const Real kh_pressure = kh_test
-        ? pin->GetOrAddReal("problem", "pressure", 10.0) : 1.0;
+    const Real initial_eint = kh_test
+        ? pin->GetOrAddReal("problem", "pressure", 10.0)/(pmbp->pmhd->peos->eos_data.gamma - 1.0)
+        : 1.0;
     const Real background_b1 = pin->GetOrAddReal("problem", "background_b1", 0.0);
     const Real background_b2 = pin->GetOrAddReal("problem", "background_b2", 0.0);
     const Real background_b3 = pin->GetOrAddReal("problem", "background_b3", 0.0);
@@ -196,7 +197,6 @@ void ProblemGenerator::ResistiveSRMHDRoundTrip(ParameterInput *pin, const bool r
       Real initial_u3 = telegraph_test && wave_direction == 2
           ? transverse_wave : 0.0;
       Real initial_density = 1.0;
-      Real initial_pressure = 1.0;
       if (kh_test) {
         // Relativistic adaptation of the Lecoanet et al. KHI used in Stone et al.'s
         // AthenaK paper.  As in the relativistic path through kh.cpp, we interpret
@@ -219,13 +219,12 @@ void ProblemGenerator::ResistiveSRMHDRoundTrip(ParameterInput *pin, const bool r
         const Real layer2 = exp(-SQR((y-0.5)/perturbation_width));
         initial_u2 = -perturbation*ave_sine*(layer1 + layer2);
         initial_u3 = 0.0;
-        initial_pressure = kh_pressure;
       }
       w0(m, IDN, k, j, i) = initial_density;
       w0(m, IVX, k, j, i) = initial_u1;
       w0(m, IVY, k, j, i) = initial_u2;
       w0(m, IVZ, k, j, i) = initial_u3;
-      w0(m, IEN, k, j, i) = initial_pressure;
+      w0(m, IEN, k, j, i) = initial_eint;
       if (is_resistive) {
         w0(m, srrmhd::IRE1, k, j, i) = background_e1;
         w0(m, srrmhd::IRE2, k, j, i) = background_e2;
