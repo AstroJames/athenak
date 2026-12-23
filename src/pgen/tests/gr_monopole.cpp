@@ -113,7 +113,7 @@ void ProblemGenerator::Monopole(ParameterInput *pin, const bool restart) {
 
   // initialize primitive variables for new run ------------------------------------------
 
-  par_for("pgen_monopole1", DevExeSpace(), 0,nmb-1,ks,ke,js,je,js,je,
+  par_for("pgen_monopole1", DevExeSpace(), 0,nmb-1,ks,ke,js,je,is,ie,
   KOKKOS_LAMBDA(int m, int k, int j, int i) {
     Real &x1min = size.d_view(m).x1min;
     Real &x1max = size.d_view(m).x1max;
