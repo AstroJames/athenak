@@ -350,9 +350,13 @@ void MHD::CalculateViscousFluxes() {
         + 3*ScrArray2D<Real>::shmem_size(srrmhd::NVISC, ncells1);
     auto flux2 = uflx.x2f;
     auto pi_flux2 = visc_flx.x2f;
+    const X2FluxTeams teams{kl, ku, jl-1, ju+1,
+                            SplitX2Flux(pmy_pack->pmesh->two_d, rsolver_method)};
     par_for_outer("viscous_flux2", DevExeSpace(), scratch_size2, scratch_level,
-                  0, nmb1, kl, ku,
-    KOKKOS_LAMBDA(TeamMember_t member, const int m, const int k) {
+                  0, nmb1, kl, teams.End(),
+    KOKKOS_LAMBDA(TeamMember_t member, const int m, const int team) {
+      int k, warmup, last;
+      teams.Bounds(team, k, warmup, last);
       ScrArray2D<Real> w_scr1(member.team_scratch(scratch_level),
                               nmhd_local, ncells1);
       ScrArray2D<Real> w_scr2(member.team_scratch(scratch_level),
@@ -366,7 +370,7 @@ void MHD::CalculateViscousFluxes() {
       ScrArray2D<Real> pi_scr3(member.team_scratch(scratch_level),
                                srrmhd::NVISC, ncells1);
 
-      for (int j = jl-1; j <= ju+1; ++j) {
+      for (int j = warmup; j <= last; ++j) {
         auto wl = w_scr1;
         auto wl_jp1 = w_scr2;
         auto wr = w_scr3;
@@ -403,7 +407,7 @@ void MHD::CalculateViscousFluxes() {
             break;
         }
         member.team_barrier();
-        if (j > jl-1) {
+        if (j > warmup) {
           par_for_inner(member, il, iu, [&](const int i) {
             srrmhd::ShearStress pi_l;
             pi_l.p11 = pil(srrmhd::IVP11, i);

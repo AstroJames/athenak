@@ -100,6 +100,25 @@ struct MHDTaskIDs {
 
 namespace mhd {
 
+// Reuse the singleton k index for disjoint X2 face strips in 2D. Each
+// team reconstructs one extra row to seed the left state of its first face.
+// Passive scalar fluxes are computed outside the first-row guard.
+struct X2FluxTeams {
+  int kl, ku, first_row, last_row;
+  bool split;
+  static constexpr int width = 8;
+
+  int End() const { return split ? kl + (last_row - first_row - 1)/width : ku; }
+
+  KOKKOS_INLINE_FUNCTION
+  void Bounds(int team, int &k, int &warmup, int &last) const {
+    k = split ? kl : team;
+    warmup = first_row + (split ? (team - kl)*width : 0);
+    last = split && warmup + width < last_row ? warmup + width : last_row;
+  }
+};
+
+
 //----------------------------------------------------------------------------------------
 //! \class MHD
 
@@ -347,6 +366,15 @@ class MHD {
 #else
     return Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>>(
         DevExeSpace(), lower, upper);
+#endif
+  }
+
+  bool SplitX2Flux(bool two_d, MHD_RSolver solver) const {
+#ifdef KOKKOS_ENABLE_CUDA
+    return two_d && nscalars == 0 && solver == MHD_RSolver::llf_sr &&
+           recon_method == ReconstructionMethod::wenoz;
+#else
+    return false;
 #endif
   }
 
