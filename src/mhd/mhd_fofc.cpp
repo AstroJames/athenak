@@ -651,8 +651,8 @@ void MHD::FOFCRelativisticRelaxation(Driver *pdriver, int stage) {
     auto w0_ = w0;
     auto fofc_ = fofc;
     int newly_flagged = 0;
-    Kokkos::parallel_reduce("FOFC-visc-c2p", Kokkos::MDRangePolicy<DevExeSpace,
-        Kokkos::Rank<4>>({0,kl,jl,il}, {nmb,ku+1,ju+1,iu+1}),
+    Kokkos::parallel_reduce("FOFC-visc-c2p",
+    SRCellRange({0, kl, jl, il}, {nmb, ku+1, ju+1, iu+1}),
     KOKKOS_LAMBDA(const int m, const int k, const int j, const int i, int &sum) {
       srrmhd::SRRMHDCons1D state;
       state.d = utest_(m,IDN,k,j,i);

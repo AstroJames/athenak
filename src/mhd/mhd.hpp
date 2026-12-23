@@ -336,6 +336,20 @@ class MHD {
   DvceArray5D<Real> visc_utest;           // provisional conservative shear
 
  private:
+  // Keep each CUDA warp on consecutive i cells for the per-cell SR solves.
+  static auto SRCellRange(const Kokkos::Array<int, 4> &lower,
+                          const Kokkos::Array<int, 4> &upper) {
+#ifdef KOKKOS_ENABLE_CUDA
+    using Rank = Kokkos::Rank<4, Kokkos::Iterate::Right, Kokkos::Iterate::Right>;
+    const int rows = upper[2] - lower[2] == 1 ? 1 : 8;
+    return Kokkos::MDRangePolicy<DevExeSpace, Rank>(
+        DevExeSpace(), lower, upper, {1, 1, rows, 32});
+#else
+    return Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>>(
+        DevExeSpace(), lower, upper);
+#endif
+  }
+
   MeshBlockPack* pmy_pack;   // ptr to MeshBlockPack containing this MHD
   // temporary variables used to store face-centered electric fields returned by RS
   DvceArray4D<Real> e1_cc, e2_cc, e3_cc;

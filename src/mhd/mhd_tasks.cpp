@@ -520,8 +520,7 @@ TaskStatus MHD::ImpRKUpdate(Driver *pdriver, int estage) {
     int max_iterations = 0;
     const auto old_w = SnapshotForShear(w, viscosity_data.linearized_target_1d);
     Kokkos::parallel_reduce("srrmhd_imex_solve",
-    Kokkos::MDRangePolicy<Kokkos::Rank<4>>(DevExeSpace(), {0, 0, 0, 0},
-                                           {nmb1+1, n3, n2, n1}),
+    SRCellRange({0, 0, 0, 0}, {nmb1+1, n3, n2, n1}),
     KOKKOS_LAMBDA(int m, int k, int j, int i, int &sum_fail, int &max_iter) {
       srrmhd::SRRMHDCons1D state;
       state.d = u(m, IDN, k, j, i);
@@ -1420,8 +1419,7 @@ TaskStatus MHD::RecoverViscousPrimitives(
   const auto old_w = SnapshotForShear(
       w, !fixed_spatial_shear && viscosity_data.linearized_target_1d);
   Kokkos::parallel_reduce("viscous_srrmhd_c2p",
-  Kokkos::MDRangePolicy<Kokkos::Rank<4>>(DevExeSpace(), {0, kl, jl, il},
-                                         {nmb1+1, ku+1, ju+1, iu+1}),
+  SRCellRange({0, kl, jl, il}, {nmb1+1, ku+1, ju+1, iu+1}),
   KOKKOS_LAMBDA(int m, int k, int j, int i, int &sum_fail, int &max_iter) {
     srrmhd::SRRMHDCons1D state;
     state.d = u(m, IDN, k, j, i);

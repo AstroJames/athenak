@@ -45,8 +45,7 @@ int MHD::AddRelativisticViscousSource(const Real beta_dt) {
 
   int failures = 0;
   Kokkos::parallel_reduce("viscous_nonlinear_source",
-  Kokkos::MDRangePolicy<Kokkos::Rank<4>>(DevExeSpace(), {0, ks, js, is},
-                                         {nmb1+1, ke+1, je+1, ie+1}),
+  SRCellRange({0, ks, js, is}, {nmb1+1, ke+1, je+1, ie+1}),
   KOKKOS_LAMBDA(int m, int k, int j, int i, int &sum_fail) {
     const Real half_idx1 = 0.5/size.d_view(m).dx1;
     const Real half_idx2 = multi_d ? 0.5/size.d_view(m).dx2 : 0.0;
